@@ -43,6 +43,8 @@ public sealed class LauncherWindow : Window
     private int _selection;
     private bool _hasAnswer;
     private bool _isAnswering;
+    /// Counts questions: a late callback from an older one must not touch the bar.
+    private int _requestId;
     /// The answer on screen came from the person's files; follow-ups go there too.
     private bool _filesMode;
     private DateTime _hiddenAt = DateTime.MinValue;
@@ -242,6 +244,7 @@ public sealed class LauncherWindow : Window
 
     private void ResetAll()
     {
+        _requestId++;
         _claude.Reset();
         _api.Reset();
         _gemini.Reset();
@@ -508,6 +511,8 @@ public sealed class LauncherWindow : Window
 
     private void Escape()
     {
+        // Whatever was in flight is no longer wanted, so its late callbacks must not touch the bar.
+        _requestId++;
         if (_isAnswering)
         {
             _claude.Cancel();
@@ -569,6 +574,8 @@ public sealed class LauncherWindow : Window
 
     private void Ask(string question, bool files = false)
     {
+        // The id of this question: callbacks that arrive after it is replaced or stopped are dropped.
+        var requestId = ++_requestId;
         _hasAnswer = true;
         _filesMode = files;
         _sources.Children.Clear();
@@ -590,6 +597,7 @@ public sealed class LauncherWindow : Window
         void Post(Action a) => Dispatcher.UIThread.Post(a);
         void OnText(string chunk)
         {
+            if (requestId != _requestId) return;
             if (first)
             {
                 _answer.Text = "";
@@ -600,6 +608,7 @@ public sealed class LauncherWindow : Window
         }
         void OnDone(string? error)
         {
+            if (requestId != _requestId) return;
             if (first) _answer.Text = "";
             SetAnswering(false);
             if (error != null)
@@ -608,13 +617,18 @@ public sealed class LauncherWindow : Window
                 _error.IsVisible = true;
             }
         }
+        void OnSources(IReadOnlyList<string> paths, string model)
+        {
+            if (requestId != _requestId) return;
+            ShowSources(paths, model);
+        }
 
         _claude.Cancel();
         _api.Cancel();
         _gemini.Cancel();
         _codex.Cancel();
         _files.Cancel();
-        if (files) _files.Ask(question, Post, ShowSources, OnText, OnDone);
+        if (files) _files.Ask(question, Post, OnSources, OnText, OnDone);
         else if (Settings.Shared.Connection is Connection c) _api.Ask(question, c, Post, OnText, OnDone);
         else if (Settings.Shared.GeminiModel is GeminiModel g) _gemini.Ask(question, g, Post, OnText, OnDone);
         else if (Settings.Shared.IsCodex) _codex.Ask(question, Post, OnText, OnDone);

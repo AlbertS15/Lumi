@@ -176,19 +176,34 @@ public sealed class FileSearch
         var tool = Tools.Find("plocate") ?? Tools.Find("locate");
         if (tool == null) return new List<Hit>();
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Process? p = null;
         try
         {
             var psi = new ProcessStartInfo(tool) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
             foreach (var a in new[] { "-i", "-b", "-l", "60", query }) psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            var lines = p.StandardOutput.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            p.WaitForExit(3000);
+            p = Process.Start(psi)!;
+            // Both pipes are read at once: locate can't block on a full stderr while we wait for stdout,
+            // and a locate that overstays is stopped instead of being left running.
+            var output = p.StandardOutput.ReadToEndAsync();
+            p.ErrorDataReceived += (_, _) => { };
+            p.BeginErrorReadLine();
+            if (!p.WaitForExit(3000))
+            {
+                try { p.Kill(true); } catch { }
+                try { output.Wait(TimeSpan.FromSeconds(2)); } catch { }
+                return new List<Hit>();
+            }
+            var lines = output.GetAwaiter().GetResult().Split('\n', StringSplitOptions.RemoveEmptyEntries);
             if (cancel.IsCancellationRequested) return new List<Hit>();
             return FilterLocate(lines, home);
         }
         catch
         {
             return new List<Hit>();
+        }
+        finally
+        {
+            try { p?.Dispose(); } catch { }
         }
     }
 }

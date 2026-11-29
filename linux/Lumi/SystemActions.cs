@@ -134,36 +134,69 @@ public static class SystemActions
     private static bool Run(string tool, params string[] args)
     {
         if (Tools.Find(tool) is not { } path) return false;
+        Process? p = null;
         try
         {
             var psi = new ProcessStartInfo(path) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
             foreach (var a in args) psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            if (!p.WaitForExit(5000)) return false;
+            p = Process.Start(psi)!;
+            // stderr is redirected, so it has to be read: a tool that writes a lot to it would fill the pipe
+            // and then wait forever, never reaching the exit that this call is waiting for.
+            p.ErrorDataReceived += (_, _) => { };
+            p.BeginErrorReadLine();
+            if (!p.WaitForExit(5000))
+            {
+                Stop(p);
+                return false;
+            }
             return p.ExitCode == 0;
         }
         catch
         {
             return false;
         }
+        finally
+        {
+            try { p?.Dispose(); } catch { }
+        }
     }
 
     private static string? Output(string tool, params string[] args)
     {
         if (Tools.Find(tool) is not { } path) return null;
+        Process? p = null;
         try
         {
             var psi = new ProcessStartInfo(path) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
             foreach (var a in args) psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
+            p = Process.Start(psi)!;
+            // Read both pipes at once: a tool that fills either one blocks before it can exit.
             var output = p.StandardOutput.ReadToEndAsync();
-            if (!p.WaitForExit(2000)) return null;
-            return p.ExitCode == 0 ? output.Result : null;
+            p.ErrorDataReceived += (_, _) => { };
+            p.BeginErrorReadLine();
+            if (!p.WaitForExit(2000))
+            {
+                Stop(p);
+                try { output.Wait(TimeSpan.FromSeconds(2)); } catch { }
+                return null;
+            }
+            return p.ExitCode == 0 ? output.GetAwaiter().GetResult() : null;
         }
         catch
         {
             return null;
         }
+        finally
+        {
+            try { p?.Dispose(); } catch { }
+        }
+    }
+
+    /// Ends a tool that overstayed, with anything it started; one that has already exited is not an error.
+    private static void Stop(Process p)
+    {
+        try { p.Kill(true); } catch { }
+        try { p.WaitForExit(2000); } catch { }
     }
 
     /// Runs an action off the UI thread: the bar closes at once and the tools take their time.

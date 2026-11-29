@@ -191,9 +191,26 @@ public sealed class Settings
     internal void SaveTo(string filePath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
-        File.WriteAllText(filePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-        // On Linux the file holds the API keys, so only its owner may read it.
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+        // Written next to the target, then moved over it in one step: a crash, a full disk or a killed
+        // process leaves the old settings in place instead of a half-written file.
+        var temp = filePath + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                // On Linux the file holds the API keys, so only its owner may read it — before any byte lands.
+                if (!OperatingSystem.IsWindows())
+                    File.SetUnixFileMode(stream.SafeFileHandle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                using var writer = new StreamWriter(stream);
+                writer.Write(json);
+            }
+            File.Move(temp, filePath, true);
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+        }
         Changed?.Invoke();
     }
 

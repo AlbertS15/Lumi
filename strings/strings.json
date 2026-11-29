@@ -540,6 +540,13 @@
       "«{0}» interrumpió la respuesta: {1}",
       "« {0} » a interrompu la réponse : {1}"
     ],
+    "err_stall": [
+      "“{0}” went quiet for too long — the answer was cut off. Press ↩ to retry.",
+      "«{0}» слишком долго молчал — ответ оборван. Нажмите ↩, чтобы повторить.",
+      "„{0}“ hat zu lange nichts gesendet — die Antwort wurde abgebrochen. ↩ zum Wiederholen.",
+      "«{0}» dejó de enviar datos — la respuesta se cortó. Pulsa ↩ para reintentar.",
+      "« {0} » n’a plus rien envoyé — la réponse a été coupée. ↩ pour réessayer."
+    ],
     "err_empty": [
       "“{0}” sent an empty answer — the free model may be busy. Press ↩ to retry or pick another model.",
       "«{0}» прислал пустой ответ — возможно, бесплатная модель перегружена. Нажмите ↩, чтобы повторить, или выберите другую модель.",

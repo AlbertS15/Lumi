@@ -128,6 +128,9 @@ public sealed class FilesRunner
         var token = cts.Token;
         Task.Run(async () =>
         {
+            // A callback from a request that was stopped or replaced must not touch the bar or the history.
+            bool Current() => !cts.IsCancellationRequested && _cts == cts;
+            void Post(Action a) => post(() => { if (Current()) a(); });
             try
             {
                 var lib = Library.Shared;
@@ -137,14 +140,14 @@ public sealed class FilesRunner
                         : lib.State == LibraryState.Indexing ? S.FilesStillIndexing(lib.Done.ToString(), lib.Total.ToString())
                         : lib.State is LibraryState.NoOllama or LibraryState.NoModel or LibraryState.Error ? LibraryHost.StatusText
                         : S.FilesEmpty;
-                    post(() => onDone(why));
+                    Post(() => onDone(why));
                     return;
                 }
 
                 var models = await LocalOllama.ModelsAsync(token);
                 if (models == null)
                 {
-                    post(() => onDone(S.FilesStatusNoOllama));
+                    Post(() => onDone(S.FilesStatusNoOllama));
                     return;
                 }
                 // The chosen chat model counts only when it's in this computer's Ollama.
@@ -152,18 +155,18 @@ public sealed class FilesRunner
                 var model = LocalOllama.PickChatModel(models, chosen, LibraryHost.PreferredChatModels);
                 if (model == null)
                 {
-                    post(() => onDone(S.FilesNoChatModel));
+                    Post(() => onDone(S.FilesNoChatModel));
                     return;
                 }
 
                 var hits = await lib.SearchAsync(question, 5, token);
                 if (hits.Count == 0)
                 {
-                    post(() => onDone(S.FilesEmpty));
+                    Post(() => onDone(S.FilesEmpty));
                     return;
                 }
                 var sources = hits.Select(h => h.Path).Distinct(LibraryIndex.PathComparer).ToList();
-                post(() => onSources(sources, model));
+                Post(() => onSources(sources, model));
 
                 var body = new JsonObject
                 {
@@ -185,7 +188,7 @@ public sealed class FilesRunner
                 if (!response.IsSuccessStatusCode)
                 {
                     var detail = await response.Content.ReadAsStringAsync(token);
-                    post(() => onDone(S.FilesFailed($"{(int)response.StatusCode} {detail}")));
+                    Post(() => onDone(S.FilesFailed($"{(int)response.StatusCode} {detail}")));
                     return;
                 }
                 using var stream = await response.Content.ReadAsStreamAsync(token);
@@ -202,16 +205,16 @@ public sealed class FilesRunner
                     var piece = (string?)obj?["choices"]?[0]?["delta"]?["content"];
                     if (string.IsNullOrEmpty(piece)) continue;
                     any = true;
-                    post(() => onText(piece));
+                    Post(() => onText(piece));
                 }
-                post(() => onDone(any ? null : S.ErrEmpty(model)));
+                Post(() => onDone(any ? null : S.ErrEmpty(model)));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
             }
             catch (Exception e)
             {
-                post(() => onDone(S.FilesFailed(e.Message)));
+                Post(() => onDone(S.FilesFailed(e.Message)));
             }
         });
     }

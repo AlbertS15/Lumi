@@ -200,7 +200,13 @@ public sealed class ClaudeRunner
 /// Streams a chat completion from an OpenAI-compatible endpoint, keeping the conversation for follow-ups.
 public sealed class ApiRunner
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
+    // No whole-request timeout: a long answer is normal. A stream that stops sending is caught per read instead.
+    private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+
+    /// How long the stream may stay silent — before the headers or between tokens — before it counts as dead.
+    /// Generous on purpose: an Ollama model that thinks before answering can be quiet for a while.
+    private static readonly TimeSpan Stall = TimeSpan.FromSeconds(90);
+
     private CancellationTokenSource? _cts;
     private readonly List<(string Role, string Content)> _history = new();
 
@@ -236,6 +242,12 @@ public sealed class ApiRunner
         Task.Run(async () =>
         {
             var reply = new StringBuilder();
+            // A callback from a request that was stopped or replaced must not touch the bar or the history.
+            bool Current() => !cts.IsCancellationRequested && _cts == cts;
+            void Post(Action a) => post(() => { if (Current()) a(); });
+            // Every read gets the same deadline, so a stream that goes quiet ends in an error instead of
+            // "thinking" forever; linked to cts, so Esc still stops it at once.
+            using var stall = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
             try
             {
                 // Ollama and LM Studio listen on IPv4 only; on Windows "localhost" tries IPv6 first and stalls.
@@ -246,31 +258,37 @@ public sealed class ApiRunner
                 };
                 var key = c.Key ?? "";
                 if (GigaChat.Handles(url))
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await GigaChat.TokenAsync(c, key, cts.Token));
+                {
+                    stall.CancelAfter(Stall);
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await GigaChat.TokenAsync(c, key, stall.Token));
+                }
                 else if (key.Length > 0)
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
                 // Yandex reads the folder from "gpt://<folder>/<model>"; the OpenAI SDK sends it as the project too.
                 if (c.Model.StartsWith("gpt://"))
                     request.Headers.TryAddWithoutValidation("OpenAI-Project", c.Model.Substring(6).Split('/')[0]);
 
-                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                stall.CancelAfter(Stall);
+                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token);
                 if (!response.IsSuccessStatusCode)
                 {
-                    var text = await response.Content.ReadAsStringAsync(cts.Token);
+                    var text = await response.Content.ReadAsStringAsync(stall.Token);
                     var message = ErrorMessage(c, (int)response.StatusCode, text);
                     // Ollama answers 404 for a model name it doesn't have; say which ones it does have.
                     if ((int)response.StatusCode == 404 && Ollama.IsOllama(c.BaseUrl)
                         && await Ollama.ModelsAsync() is { Count: > 0 } installed && !installed.Contains(c.Model))
                         message = S.ErrOllamaModel(c.Model, string.Join(", ", installed));
-                    post(() => onDone(message));
+                    Post(() => onDone(message));
                     return;
                 }
 
-                using var stream = await response.Content.ReadAsStreamAsync(cts.Token);
+                using var stream = await response.Content.ReadAsStreamAsync(stall.Token);
                 using var reader = new StreamReader(stream, Encoding.UTF8);
-                string? line;
-                while ((line = await reader.ReadLineAsync(cts.Token)) != null)
+                while (true)
                 {
+                    stall.CancelAfter(Stall);
+                    var line = await reader.ReadLineAsync(stall.Token);
+                    if (line == null) break;
                     if (!line.StartsWith("data:")) continue;
                     var payload = line.Substring(5).Trim();
                     if (payload == "[DONE]") break;
@@ -281,21 +299,21 @@ public sealed class ApiRunner
                     if (obj?["error"] is JsonNode streamError)
                     {
                         var detail = (streamError is JsonObject o ? (string?)o["message"] : null) ?? streamError.ToJsonString();
-                        post(() => onDone(S.ErrStream(c.Name, detail)));
+                        Post(() => onDone(S.ErrStream(c.Name, detail)));
                         return;
                     }
                     var piece = (string?)obj?["choices"]?[0]?["delta"]?["content"];
                     if (string.IsNullOrEmpty(piece)) continue;
                     reply.Append(piece);
-                    post(() => onText(piece));
+                    Post(() => onText(piece));
                 }
                 if (string.IsNullOrWhiteSpace(reply.ToString()))
                 {
-                    post(() => onDone(S.ErrEmpty(c.Name)));
+                    Post(() => onDone(S.ErrEmpty(c.Name)));
                     return;
                 }
                 var full = reply.ToString();
-                post(() =>
+                Post(() =>
                 {
                     _history.Add(("user", question));
                     _history.Add(("assistant", full));
@@ -304,19 +322,25 @@ public sealed class ApiRunner
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
+                // The person stopped it: nothing to report, and no state to touch.
+            }
+            catch (OperationCanceledException)
+            {
+                // The stream stayed silent past the deadline: the connection is dead, not just slow.
+                Post(() => onDone(S.ErrStall(c.Name)));
             }
             catch (GigaChat.KeyRefused refused)
             {
-                post(() => onDone(ErrorMessage(c, refused.Status, refused.Body)));
+                Post(() => onDone(ErrorMessage(c, refused.Status, refused.Body)));
             }
             catch (HttpRequestException e) when (e.InnerException is System.Security.Authentication.AuthenticationException)
             {
-                post(() => onDone(S.ErrCert(c.Name)));
+                Post(() => onDone(S.ErrCert(c.Name)));
             }
             catch (Exception e)
             {
                 var hint = c.BaseUrl.Contains("localhost") ? S.ErrLocalHint : "";
-                post(() => onDone(S.ErrConnect(c.Name, e.Message) + hint));
+                Post(() => onDone(S.ErrConnect(c.Name, e.Message) + hint));
             }
         });
     }
@@ -664,6 +688,7 @@ public static class ClaudeAuth
     public static Task<State> CheckAsync() => Task.Run(() =>
     {
         if (ClaudeRunner.Binary == null) return State.Missing;
+        Process? p = null;
         try
         {
             var psi = new ProcessStartInfo(ClaudeRunner.Binary, "auth status")
@@ -674,14 +699,27 @@ public static class ClaudeAuth
                 RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8,
             };
-            using var p = Process.Start(psi)!;
-            var output = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(15000);
-            return (bool?)JsonNode.Parse(output)?["loggedIn"] == true ? State.SignedIn : State.SignedOut;
+            p = Process.Start(psi)!;
+            // Both pipes are read at once: the CLI writes progress to stderr, and a full pipe would hang it
+            // before it could exit — and the 15 s wait would then never see the answer.
+            var output = p.StandardOutput.ReadToEndAsync();
+            p.ErrorDataReceived += (_, _) => { };
+            p.BeginErrorReadLine();
+            if (!p.WaitForExit(15000))
+            {
+                try { p.Kill(true); } catch { }
+                try { output.Wait(TimeSpan.FromSeconds(2)); } catch { }
+                return State.SignedOut;
+            }
+            return (bool?)JsonNode.Parse(output.GetAwaiter().GetResult())?["loggedIn"] == true ? State.SignedIn : State.SignedOut;
         }
         catch
         {
             return State.SignedOut;
+        }
+        finally
+        {
+            try { p?.Dispose(); } catch { }
         }
     });
 
