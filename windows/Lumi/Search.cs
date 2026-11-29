@@ -18,13 +18,16 @@ public sealed record Hit(string Name, string Path, bool IsApp)
 /// Start-menu shortcuts for apps, and the Windows Search index for files (what Explorer's search box reads).
 public sealed class FileSearch
 {
-    private readonly List<Hit> _apps;
+    private readonly List<Hit> _apps = new();
+    private volatile int _appsReady; // 0 — loading, 1 — ready
     private CancellationTokenSource? _cts;
 
-    public FileSearch()
+    public FileSearch() => Task.Run(() =>
     {
-        _apps = LoadApps();
-    }
+        var apps = LoadApps();
+        lock (_apps) { _apps.Clear(); _apps.AddRange(apps); }
+        _appsReady = 1;
+    });
 
     private static List<Hit> LoadApps()
     {
@@ -69,7 +72,13 @@ public sealed class FileSearch
         Task.Run(async () =>
         {
             await Task.Delay(120, cts.Token);
-            var apps = MatchApps(_apps, term);
+            // In the first ~300 ms after launch the app list is still warming up: wait for it briefly.
+            if (_appsReady == 0)
+                for (var i = 0; i < 15 && _appsReady == 0 && !cts.IsCancellationRequested; i++)
+                    await Task.Delay(20);
+            List<Hit> snapshot;
+            lock (_apps) snapshot = _apps.ToList();
+            var apps = MatchApps(snapshot, term);
             if (!cts.IsCancellationRequested) onResults(apps);
 
             var files = QueryIndex(term, cts.Token);
