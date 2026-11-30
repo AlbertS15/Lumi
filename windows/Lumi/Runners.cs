@@ -196,8 +196,12 @@ public sealed class ClaudeRunner
                 _process = null;
                 if (error != null && (error.Contains("authenticate", StringComparison.OrdinalIgnoreCase) || error.Contains("login", StringComparison.OrdinalIgnoreCase)))
                     onDone(S.ErrNotLoggedIn);
-                else
+                else if (error != null)
                     onDone(error);
+                else if (p.ExitCode != 0)
+                    onDone(S.ErrClaude); // killed or crashed mid-answer: the partial text stays, but the run is an error
+                else
+                    onDone(null);
             });
         });
     }
