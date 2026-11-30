@@ -147,22 +147,26 @@ final class RagIndex {
     /// Replaces the whole index. Call from a background queue; the class is not
     /// thread-safe by itself — RagService serializes access.
     func rebuild(files: [(path: String, source: String)]) {
-        var newChunks: [RagChunk] = []
+        var list: [RagChunk] = []
+        for (path, source) in files { list += RagChunker.chunk(path: path, source: source) }
+        setChunks(list)
+    }
+
+    /// Loads pre-chunked data (persistence restore) without re-chunking: the stored
+    /// chunks keep their real line numbers.
+    func setChunks(_ newChunks: [RagChunk]) {
         var newTermFreq: [[String: Int]] = []
         var newLength: [Int] = []
         var newDocFreq: [String: Int] = [:]
 
-        for (path, source) in files {
-            for chunk in RagChunker.chunk(path: path, source: source) {
-                let tokens = RagTokenizer.tokens(chunk.text)
-                guard !tokens.isEmpty else { continue }
-                var tf: [String: Int] = [:]
-                for token in tokens { tf[token, default: 0] += 1 }
-                for term in tf.keys { newDocFreq[term, default: 0] += 1 }
-                newLength.append(tokens.count)
-                newTermFreq.append(tf)
-                newChunks.append(chunk)
-            }
+        for chunk in newChunks {
+            let tokens = RagTokenizer.tokens(chunk.text)
+            guard !tokens.isEmpty else { continue }
+            var tf: [String: Int] = [:]
+            for token in tokens { tf[token, default: 0] += 1 }
+            for term in tf.keys { newDocFreq[term, default: 0] += 1 }
+            newLength.append(tokens.count)
+            newTermFreq.append(tf)
         }
         chunks = newChunks
         termFreq = newTermFreq
@@ -242,17 +246,62 @@ enum RagFiles {
     private static func append(_ path: String, to files: inout [(String, String)], seen: inout Set<String>) {
         guard !seen.contains(path) else { return }
         seen.insert(path)
+        guard let source = read(path) else { return }
+        files.append((path, source))
+    }
+
+    /// Reads one file with the collect() rules (extension, size, encodings);
+    /// nil when it is not a readable supported text file.
+    static func read(_ path: String) -> String? {
         let ext = (path as NSString).pathExtension.lowercased()
-        guard allowedExtensions.contains(ext) else { return }
+        guard allowedExtensions.contains(ext) else { return nil }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attrs[.size] as? Int, size <= maxFileBytes else { return }
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return }
+              let size = attrs[.size] as? Int, size <= maxFileBytes else { return nil }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
         // UTF-8 with or without BOM; anything undecodable is skipped (the C# side
         // falls back to Windows-1251, which has no Foundation equivalent).
         let plain = plainText(data)
-        guard var source = plain, !source.contains("\u{0}") else { return }
+        guard var source = plain, !source.contains("\u{0}") else { return nil }
         source = source.replacingOccurrences(of: "\u{FFFD}", with: "")
-        files.append((path, source))
+        return source
+    }
+
+    /// Walks `roots` and returns (path, size) for candidate files without reading
+    /// their contents — for incremental reindexing. Same extension, hidden-directory
+    /// and junk-directory rules as collect().
+    static func enumerate(roots: [String]) -> [(path: String, size: Int)] {
+        let fm = FileManager.default
+        var seen = Set<String>()
+        var out: [(String, Int)] = []
+        func add(_ path: String) {
+            guard !seen.contains(path) else { return }
+            seen.insert(path)
+            let ext = (path as NSString).pathExtension.lowercased()
+            guard allowedExtensions.contains(ext) else { return }
+            guard let attrs = try? fm.attributesOfItem(atPath: path),
+                  let size = attrs[.size] as? Int, size <= maxFileBytes else { return }
+            out.append((path, size))
+        }
+        for root in roots {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: root, isDirectory: &isDir) else { continue }
+            if !isDir.boolValue { add(root); continue }
+            let enumerator = fm.enumerator(
+                at: URL(fileURLWithPath: root),
+                includingPropertiesForKeys: nil,
+                options: [],
+                errorHandler: { _, _ in true })
+            while let any = enumerator?.nextObject() {
+                guard let url = any as? URL else { continue }
+                let name = url.lastPathComponent
+                if name.hasPrefix(".") || skippedDirectories.contains(name) {
+                    enumerator?.skipDescendants()
+                    continue
+                }
+                add(url.path)
+            }
+        }
+        return out
     }
 
     /// UTF-8 (with or without BOM) or UTF-16 with a BOM; nil otherwise.

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using Lumi.Rag;
 
 namespace Lumi;
 
@@ -44,7 +45,7 @@ internal static class AnswerText
 
 internal sealed record AnswerContext(string Question, string Model, RolePreset Role)
 {
-    internal string ToMarkdown(string answer, bool complete, IReadOnlyList<string> sources)
+    internal string ToMarkdown(string answer, bool complete, IReadOnlyList<RagHit> sources)
     {
         var markdown = new StringBuilder("# Lumi\n\n## Prompt\n\n");
         AppendLiteral(markdown, Question);
@@ -58,7 +59,7 @@ internal sealed record AnswerContext(string Question, string Model, RolePreset R
         if (sources.Count > 0)
         {
             markdown.Append("### Sources\n\n");
-            AppendLiteral(markdown, string.Join("\n", sources));
+            markdown.Append(RagPrompt.FormatSourcesMarkdown(sources)).Append("\n\n");
         }
         return markdown.Append(complete ? "## Answer\n\n" : "## Answer (partial)\n\n").Append(answer).Append('\n').ToString();
     }

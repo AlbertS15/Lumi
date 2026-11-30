@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Lumi.Rag;
@@ -84,7 +85,7 @@ public sealed class RagTests
     public async Task RerankerCanPromoteCandidateBeforeLimitIsApplied()
     {
         var index = new RagIndex(new[] { Chunk("term"), Chunk("term other") });
-        var results = await index.SearchAsync("term", limit: 1, reranker: new ReverseReranker(), candidateLimit: 2);
+        var results = await index.SearchAsync("term", limit: 1, reranker: new ReverseReranker(), candidateLimit: 2, cancellationToken: CancellationToken.None);
 
         Assert.Equal("term other", Assert.Single(results).Chunk.Text);
     }
@@ -111,6 +112,100 @@ public sealed class RagTests
         using var empty = JsonDocument.Parse(RagPrompt.Build(question, Array.Empty<RagHit>()).User);
         Assert.Equal(0, empty.RootElement.GetProperty("excerpts").GetArrayLength());
         Assert.Equal("", RagPrompt.FormatSourcesMarkdown(Array.Empty<RagHit>()));
+    }
+
+    [Fact]
+    public void PersistenceReloadsSavedChunksWithLineRanges()
+    {
+        using var corpus = new Corpus();
+        var path = corpus.Write("notes.md", "\r\nalpha");
+        var original = File.GetLastWriteTimeUtc(path);
+        corpus.Open().Refresh(corpus.Folders, CancellationToken.None);
+
+        // A same-size edit with the same timestamp must reuse the persisted chunks.
+        File.WriteAllText(path, "\r\nbravo");
+        File.SetLastWriteTimeUtc(path, original);
+
+        var snapshot = corpus.Open().Refresh(corpus.Folders, CancellationToken.None);
+        Assert.Equal(1, snapshot.FileCount);
+        Assert.Equal(new RagChunk(path, 1, 2, "\nalpha"), Assert.Single(snapshot.Index.Search("alpha")).Chunk);
+        Assert.Empty(snapshot.Index.Search("bravo"));
+        Assert.Single(Directory.GetFiles(Path.GetDirectoryName(corpus.IndexPath)!));
+    }
+
+    [Fact]
+    public void PersistenceRebuildsWhenFormatVersionDoesNotMatch()
+    {
+        using var corpus = new Corpus();
+        var path = corpus.Write("notes.md", "alpha");
+        var original = File.GetLastWriteTimeUtc(path);
+        corpus.Open().Refresh(corpus.Folders, CancellationToken.None);
+
+        var cache = JsonNode.Parse(File.ReadAllText(corpus.IndexPath))!;
+        cache["Version"] = RagPersistence.FormatVersion + 1;
+        File.WriteAllText(corpus.IndexPath, cache.ToJsonString());
+        File.WriteAllText(path, "bravo");
+        File.SetLastWriteTimeUtc(path, original);
+
+        var snapshot = corpus.Open().Refresh(corpus.Folders, CancellationToken.None);
+        Assert.Empty(snapshot.Index.Search("alpha"));
+        Assert.Single(snapshot.Index.Search("bravo"));
+        var rebuilt = JsonNode.Parse(File.ReadAllText(corpus.IndexPath))!;
+        Assert.Equal(RagPersistence.FormatVersion, rebuilt["Version"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void PersistenceUpdatesChangedAndNewFilesAndRemovesDeletedFiles()
+    {
+        using var corpus = new Corpus();
+        var changed = corpus.Write("changed.cs", "alpha");
+        var resized = corpus.Write("resized.json", "oldsize");
+        var removed = corpus.Write("removed.txt", "removed");
+        var stable = corpus.Write("stable.md", "stable");
+        var store = corpus.Open();
+        var initial = store.Refresh(corpus.Folders, CancellationToken.None);
+        Assert.Equal(4, initial.FileCount);
+        var originalStable = Assert.Single(initial.Index.Search("stable")).Chunk;
+
+        var changedStamp = File.GetLastWriteTimeUtc(changed);
+        File.WriteAllText(changed, "bravo");
+        File.SetLastWriteTimeUtc(changed, changedStamp.AddMinutes(2));
+        var resizedStamp = File.GetLastWriteTimeUtc(resized);
+        File.WriteAllText(resized, "newsize length");
+        File.SetLastWriteTimeUtc(resized, resizedStamp);
+        File.Delete(removed);
+        corpus.Write("added.py", "added");
+
+        var updated = store.Refresh(corpus.Folders, CancellationToken.None);
+        Assert.Equal(4, updated.FileCount);
+        Assert.Empty(updated.Index.Search("alpha oldsize removed"));
+        Assert.Equal(3, updated.Index.Search("bravo newsize added").Count);
+        Assert.Equal(stable, Assert.Single(updated.Index.Search("stable")).Chunk.Path);
+        Assert.Same(originalStable, Assert.Single(updated.Index.Search("stable")).Chunk);
+
+        var reopened = corpus.Open();
+        Assert.Equal(3, reopened.Refresh(corpus.Folders, CancellationToken.None).Index.Search("bravo newsize added").Count);
+        Assert.Empty(reopened.Refresh(Array.Empty<string>(), CancellationToken.None).Index.Search("bravo newsize added stable"));
+        Assert.Equal(0, corpus.Open().Refresh(Array.Empty<string>(), CancellationToken.None).FileCount);
+    }
+
+    private sealed class Corpus : IDisposable
+    {
+        private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory();
+        private string SourcePath => Path.Combine(_root.FullName, "sources");
+        internal string IndexPath => Path.Combine(_root.FullName, "cache", "index.bin");
+        internal string[] Folders => new[] { SourcePath };
+
+        internal string Write(string name, string text)
+        {
+            Directory.CreateDirectory(SourcePath);
+            var path = Path.Combine(SourcePath, name);
+            File.WriteAllText(path, text);
+            return path;
+        }
+
+        internal RagPersistence Open() => new(IndexPath);
+        public void Dispose() => _root.Delete(recursive: true);
     }
 
     private static RagChunk Chunk(string text) => new("test.txt", 1, 1, text);

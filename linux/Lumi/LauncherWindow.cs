@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using Avalonia;
@@ -10,6 +11,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Lumi.Rag;
 
 namespace Lumi;
 
@@ -48,7 +50,7 @@ public sealed class LauncherWindow : Window
     private bool _hasAnswer;
     private bool _isAnswering;
     private AnswerContext? _answerContext;
-    private IReadOnlyList<string> _answerSources = Array.Empty<string>();
+    private IReadOnlyList<RagHit> _answerSources = Array.Empty<RagHit>();
     private bool _answerComplete;
     private int _copyVersion;
     /// Counts questions: a late callback from an older one must not touch the bar.
@@ -586,7 +588,7 @@ public sealed class LauncherWindow : Window
     {
         ++_copyVersion;
         _answerContext = null;
-        _answerSources = Array.Empty<string>();
+        _answerSources = Array.Empty<RagHit>();
         _copyMarkdown.IsVisible = false;
         _answerScroll.IsVisible = false;
         _footer.IsVisible = false;
@@ -623,7 +625,7 @@ public sealed class LauncherWindow : Window
         var connection = settings.Connection;
         var model = files ? S.FilesSearching : connection == null ? settings.ChoiceTitle : $"{connection.Name} ({connection.Model})";
         _answerContext = new AnswerContext(question, model, role);
-        _answerSources = Array.Empty<string>();
+        _answerSources = Array.Empty<RagHit>();
         _answerComplete = false;
         _copyMarkdown.Content = AnswerText.Copy;
         _copyMarkdown.IsVisible = false;
@@ -670,12 +672,12 @@ public sealed class LauncherWindow : Window
                 _error.IsVisible = true;
             }
         }
-        void OnSources(IReadOnlyList<string> paths, string sourceModel)
+        void OnSources(IReadOnlyList<RagHit> hits, string sourceModel)
         {
             if (requestId != _requestId) return;
-            _answerSources = paths;
+            _answerSources = hits;
             _answerContext = _answerContext! with { Model = sourceModel };
-            ShowSources(paths, sourceModel);
+            ShowSources(hits.Select(hit => hit.Chunk.Path).Distinct(LibraryIndex.PathComparer).ToArray(), sourceModel);
         }
 
         _claude.Cancel();

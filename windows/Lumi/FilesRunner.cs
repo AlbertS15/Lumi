@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Lumi.Rag;
 
 namespace Lumi;
 
@@ -14,16 +15,64 @@ namespace Lumi;
 public static class LibraryHost
 {
     private static Timer? _timer;
-    private static double? _pull;
+    private static readonly RagPersistence Index = new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lumi", "library", "rag-index.bin"));
+    private static readonly object RefreshGate = new();
+    private static volatile string[]? _folders;
+    private sealed record IndexStatus(RagSnapshot? Snapshot, string? Error);
+
+    private static volatile IndexStatus? _status;
+
+    public static event Action? Changed;
 
     public static void Start()
     {
-        Apply();
         Settings.Shared.Changed += Apply;
-        _timer = new Timer(_ => Library.Shared.Refresh(), null, TimeSpan.FromMinutes(20), TimeSpan.FromMinutes(20));
+        Apply();
+        _timer = new Timer(_ => RefreshInBackground(), null, TimeSpan.FromMinutes(20), TimeSpan.FromMinutes(20));
     }
 
-    private static void Apply() => Library.Shared.Configure(Settings.Shared.LibraryFolders, Settings.Shared.LibraryEmbedModel);
+    private static void Apply()
+    {
+        var folders = Settings.Shared.LibraryFolders.ToArray();
+        if (_folders is { } current && current.SequenceEqual(folders, LibraryIndex.PathComparer))
+            return;
+
+        _folders = folders;
+        RefreshInBackground();
+    }
+
+    private static void RefreshInBackground() => _ = Task.Run(() =>
+    {
+        try { RefreshIndex(); }
+        catch (Exception) { /* RefreshIndex reports the error in the settings UI. */ }
+    });
+
+    internal static RagSnapshot RefreshIndex(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            lock (RefreshGate)
+            {
+                while (true)
+                {
+                    var folders = _folders ?? Array.Empty<string>();
+                    var snapshot = Index.Refresh(folders, cancellationToken);
+                    if (!ReferenceEquals(folders, _folders ?? Array.Empty<string>()))
+                        continue;
+
+                    _status = new IndexStatus(snapshot, null);
+                    return snapshot;
+                }
+            }
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _status = new IndexStatus(null, e.Message);
+            throw;
+        }
+        finally { Changed?.Invoke(); }
+    }
 
     public static bool IsEnabled => Settings.Shared.LibraryFolders.Count > 0;
 
@@ -45,57 +94,19 @@ public static class LibraryHost
     public static string Short(string folder) =>
         folder.Replace(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "~");
 
-    /// Whether the settings should offer to download the embedding model.
-    public static bool NeedsModel => Library.Shared.State == LibraryState.NoModel && _pull == null;
-
     public static string StatusText
     {
         get
         {
-            if (_pull is double p) return S.FilesDownloading(((int)(p * 100)).ToString());
-            var lib = Library.Shared;
             if (!IsEnabled) return S.FilesStatusOff;
-            switch (lib.State)
-            {
-                case LibraryState.Indexing:
-                    return S.FilesStatusIndexing(lib.Done.ToString(), lib.Total.ToString());
-                case LibraryState.NoOllama:
-                    return S.FilesStatusNoOllama;
-                case LibraryState.NoModel:
-                    return S.FilesStatusNoModel(lib.Model, lib.Model == Library.DefaultEmbedModel ? Library.DefaultEmbedSize : "?");
-                case LibraryState.Error:
-                    return S.FilesStatusError(lib.Error ?? "");
-                default:
-                    var text = S.FilesStatusReady(lib.FileCount.ToString(), lib.ChunkCount.ToString());
-                    return lib.SkippedCount > 0 ? text + " · " + S.FilesStatusSkipped(lib.SkippedCount.ToString()) : text;
-            }
-        }
-    }
+            var status = _status;
+            if (status?.Error is { } error) return S.FilesStatusError(error);
+            if (status?.Snapshot is not { } snapshot) return S.FilesStatusIndexing("0", "0");
 
-    /// Downloads the embedding model through the local Ollama, then indexes. `changed` runs on a background thread.
-    public static async Task PullModelAsync(Action changed)
-    {
-        if (_pull != null) return;
-        _pull = 0;
-        changed();
-        try
-        {
-            var last = 0.0;
-            await Ollama.PullAsync(Library.Shared.Model, p =>
-            {
-                _pull = p;
-                if (p - last < 0.01) return;
-                last = p;
-                changed();
-            }, CancellationToken.None);
+            var counts = S.FilesStatusReady(snapshot.FileCount.ToString(), snapshot.ChunkCount.ToString());
+            return snapshot.SkippedCount == 0 ? counts :
+                counts + " · " + S.FilesStatusSkipped(snapshot.SkippedCount.ToString());
         }
-        catch
-        {
-            // Library.Refresh below reports what's still missing.
-        }
-        _pull = null;
-        Library.Shared.Refresh();
-        changed();
     }
 
     /// Lumi's own models, the one recommended for this computer first, then the rest that fit, largest first.
@@ -119,7 +130,7 @@ public sealed class FilesRunner
     }
 
     /// The callbacks run on the UI thread through `post`; onSources gets the files used and the model's name.
-    public void Ask(string question, Action<Action> post, Action<IReadOnlyList<string>, string> onSources,
+    public void Ask(string question, Action<Action> post, Action<IReadOnlyList<RagHit>, string> onSources,
         Action<string> onText, Action<string?> onDone, string? roleInstruction = null)
     {
         Cancel();
@@ -133,14 +144,17 @@ public sealed class FilesRunner
             void Post(Action a) => post(() => { if (Current()) a(); });
             try
             {
-                var lib = Library.Shared;
-                if (lib.ChunkCount == 0)
+                if (!LibraryHost.IsEnabled)
                 {
-                    var why = !LibraryHost.IsEnabled ? S.FilesNoFolders
-                        : lib.State == LibraryState.Indexing ? S.FilesStillIndexing(lib.Done.ToString(), lib.Total.ToString())
-                        : lib.State is LibraryState.NoOllama or LibraryState.NoModel or LibraryState.Error ? LibraryHost.StatusText
-                        : S.FilesEmpty;
-                    Post(() => onDone(why));
+                    Post(() => onDone(S.FilesNoFolders));
+                    return;
+                }
+
+                var snapshot = LibraryHost.RefreshIndex(token);
+                var hits = snapshot.Index.Search(question);
+                if (hits.Count == 0)
+                {
+                    Post(() => onDone(snapshot.ChunkCount == 0 ? S.FilesEmpty : S.FilesNoMatch));
                     return;
                 }
 
@@ -159,16 +173,10 @@ public sealed class FilesRunner
                     return;
                 }
 
-                var hits = await lib.SearchAsync(question, 5, token);
-                if (hits.Count == 0)
-                {
-                    Post(() => onDone(S.FilesEmpty));
-                    return;
-                }
-                var sources = hits.Select(h => h.Path).Distinct(LibraryIndex.PathComparer).ToList();
-                Post(() => onSources(sources, model));
+                Post(() => onSources(hits, model));
 
-                var systemPrompt = RolePreset.AppendInstruction(LibraryPrompt.System, roleInstruction);
+                var prompt = RagPrompt.Build(question, hits);
+                var systemPrompt = RolePreset.AppendInstruction(prompt.System, roleInstruction);
                 if (!string.IsNullOrWhiteSpace(roleInstruction))
                     systemPrompt += "\n\nApply the role only when it is consistent with the file and grounding rules above.";
                 var body = new JsonObject
@@ -177,7 +185,7 @@ public sealed class FilesRunner
                     ["messages"] = new JsonArray
                     {
                         new JsonObject { ["role"] = "system", ["content"] = systemPrompt },
-                        new JsonObject { ["role"] = "user", ["content"] = LibraryPrompt.User(question, hits) },
+                        new JsonObject { ["role"] = "user", ["content"] = prompt.User },
                     },
                     ["stream"] = true,
                     ["temperature"] = 0.2,

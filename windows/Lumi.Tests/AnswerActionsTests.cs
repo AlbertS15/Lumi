@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Xunit;
+using Lumi.Rag;
 
 namespace Lumi.Tests;
 
@@ -60,16 +61,16 @@ public sealed class AnswerActionsTests
     public void MarkdownFencesPromptAndContextButKeepsTheAnswerAsMarkdown()
     {
         var context = new AnswerContext("Test\n```\ncode", "API (test-model)", new("review", "Review", "Find bugs."));
-        var markdown = context.ToMarkdown("**Finding**", complete: false, new[] { "/files/notes.md" });
+        var markdown = context.ToMarkdown("**Finding**", complete: false, new[] { new RagHit(new RagChunk("/files/notes.md", 2, 4, "excerpt"), 1) });
 
         Assert.Contains("\n````\nTest\n```\ncode\n````\n", markdown, StringComparison.Ordinal);
         Assert.Contains("Model: API (test-model)\nRole: Review", markdown, StringComparison.Ordinal);
         Assert.Contains("Find bugs.", markdown, StringComparison.Ordinal);
         Assert.StartsWith("# Lumi\n\n## Prompt\n\n", markdown, StringComparison.Ordinal);
         Assert.Contains("## Context\n\n", markdown, StringComparison.Ordinal);
-        Assert.Contains("### Sources\n\n```\n/files/notes.md\n```\n\n", markdown, StringComparison.Ordinal);
+        Assert.Contains("### Sources\n\n- \\[/files/notes.md:2-4\\]\n\n", markdown, StringComparison.Ordinal);
         Assert.EndsWith("## Answer (partial)\n\n**Finding**\n", markdown, StringComparison.Ordinal);
-        Assert.Contains("## Answer\n\n", context.ToMarkdown("done", true, Array.Empty<string>()), StringComparison.Ordinal);
+        Assert.Contains("## Answer\n\n", context.ToMarkdown("done", true, Array.Empty<RagHit>()), StringComparison.Ordinal);
     }
 
     [Fact]

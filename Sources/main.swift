@@ -372,6 +372,14 @@ final class Settings: ObservableObject {
     @Published var roleID: String {
         didSet { UserDefaults.standard.set(roleID, forKey: "role") }
     }
+    /// Folders indexed for the local RAG ("ask my files"); a change schedules a reindex.
+    @Published var ragFolders: [String] {
+        didSet {
+            guard ragFolders != oldValue else { return }
+            UserDefaults.standard.set(ragFolders, forKey: "ragFolders")
+            RagStore.shared.update(folders: ragFolders)
+        }
+    }
     /// Cached roles and the config's modification stamp: roles.json is reread only when it changes.
     private var rolesCache: [RolePreset] = []
     private var rolesStamp: Date?
@@ -412,6 +420,7 @@ final class Settings: ObservableObject {
         language = UserDefaults.standard.string(forKey: "language") ?? ""
         showsChatGPT = UserDefaults.standard.object(forKey: "showsChatGPT") as? Bool ?? true
         roleID = UserDefaults.standard.string(forKey: "role") ?? RolePresets.builtIn[0].id
+        ragFolders = UserDefaults.standard.stringArray(forKey: "ragFolders") ?? []
         let data = UserDefaults.standard.data(forKey: "connections")
         connections = data.flatMap { try? JSONDecoder().decode([Connection].self, from: $0) } ?? []
         if case let .custom(id) = choice, !connections.contains(where: { $0.id == id }) { choice = .claude(.auto) }
@@ -624,6 +633,61 @@ struct ModelPicker: View {
             Capsule().fill(Color.primary.opacity(isCompact ? 0.07 : 0))
         )
         .help(S.model)
+    }
+}
+
+/// The knowledge-folder section of the welcome window: the folders the local RAG
+/// indexes. Adding or removing a folder saves it and schedules a background reindex.
+struct RagFoldersSection: View {
+    @ObservedObject var settings = Settings.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text.magnifyingglass").foregroundStyle(.secondary)
+                Text(S.ragSection)
+                Spacer()
+                Button {
+                    addFolder()
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.borderless)
+                .help(S.ragAdd)
+            }
+            ForEach(settings.ragFolders, id: \.self) { folder in
+                HStack(spacing: 8) {
+                    Text((folder as NSString).lastPathComponent)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                        .help(folder)
+                    Spacer()
+                    Button {
+                        settings.ragFolders.removeAll { $0 == folder }
+                    } label: {
+                        Image(systemName: "minus")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(S.ragRemove)
+                }
+            }
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func addFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = S.ragAdd
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        var folders = settings.ragFolders
+        for url in panel.urls where !folders.contains(url.path) { folders.append(url.path) }
+        settings.ragFolders = folders
     }
 }
 
@@ -1654,6 +1718,8 @@ final class LauncherModel: ObservableObject {
     @Published var isFollowUp = false
     /// The answer was interrupted (Esc or still streaming): a Markdown copy marks it partial.
     @Published var wasStopped = false
+    /// File sources ([path:lines]) the current answer was grounded on, from the local RAG.
+    @Published private(set) var ragSources: [String] = []
     /// True for a moment after a copy, for the confirmation in the footer.
     @Published var copied = false
     private var copiedReset: DispatchWorkItem?
@@ -1772,6 +1838,7 @@ final class LauncherModel: ObservableObject {
         isFollowUp = false
         wasStopped = false
         copied = false
+        ragSources = []
         query = ""
         let onText: (String) -> Void = { [weak self] chunk in
             guard let self, self.isAnswering else { return } // a late chunk from a stopped request
@@ -1784,21 +1851,48 @@ final class LauncherModel: ObservableObject {
         }
         // The role snapshot at ask time: a role switched mid-answer applies to the next request only.
         let role = Settings.shared.rolePrompt
+        // Local RAG context, if folders are configured. The dispatch waits for the search and
+        // is dropped when the request was stopped or replaced meanwhile.
+        let dispatch: ([RagHit]) -> Void = { [weak self] hits in
+            guard let self, self.isAnswering, self.asked == text else { return }
+            self.ragSources = hits.map { "\($0.chunk.path):\($0.chunk.startLine)-\($0.chunk.endLine)" }
+            let question = hits.isEmpty ? text : LauncherModel.ragQuestion(text, hits: hits)
+            self.dispatch(question: question, role: role, onText: onText, onDone: onDone)
+        }
+        let folders = Settings.shared.ragFolders
+        if folders.isEmpty {
+            dispatch([])
+        } else {
+            RagStore.shared.search(text, limit: 6) { hits in
+                DispatchQueue.main.async { dispatch(hits) }
+            }
+        }
+    }
+
+    /// Wraps the question with the RAG excerpts for CLI runners (a single prompt string):
+    /// answer only from the excerpts, citing them.
+    static func ragQuestion(_ question: String, hits: [RagHit]) -> String {
+        var block = "CONTEXT (answer only from these excerpts from my files; cite every claim taken from them as [file:start-end]; if they lack the answer, say so instead of guessing):\n"
+        for hit in hits { block += "\n\(hit.chunk.citation)\n\(hit.chunk.text)\n" }
+        return question + "\n\n" + block
+    }
+
+    private func dispatch(question: String, role: String, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
         claude.cancel()
         api.cancel()
         gemini.cancel()
         codex.cancel()
         opencode.cancel()
         if let connection = Settings.shared.connection {
-            api.ask(text, via: connection, role: role, onText: onText, onDone: onDone)
+            api.ask(question, via: connection, role: role, onText: onText, onDone: onDone)
         } else if case let .gemini(model) = Settings.shared.choice {
-            gemini.ask(text, role: role, model: model, onText: onText, onDone: onDone)
+            gemini.ask(question, role: role, model: model, onText: onText, onDone: onDone)
         } else if Settings.shared.choice == .codex {
-            codex.ask(text, role: role, onText: onText, onDone: onDone)
+            codex.ask(question, role: role, onText: onText, onDone: onDone)
         } else if Settings.shared.choice == .opencode {
-            opencode.ask(text, role: role, onText: onText, onDone: onDone)
+            opencode.ask(question, role: role, onText: onText, onDone: onDone)
         } else {
-            claude.ask(text, role: role, onText: onText, onDone: onDone)
+            claude.ask(question, role: role, onText: onText, onDone: onDone)
         }
     }
 
@@ -1816,6 +1910,7 @@ final class LauncherModel: ObservableObject {
         } else if answer != nil {
             answer = nil
             answerError = nil
+            ragSources = []
             claude.reset()
             api.reset()
             gemini.reset()
@@ -1846,7 +1941,7 @@ final class LauncherModel: ObservableObject {
             question: asked,
             model: Settings.shared.title(of: Settings.shared.choice),
             role: Settings.shared.role.title,
-            sources: [],
+            sources: ragSources,
             answer: a,
             partial: isAnswering || wasStopped
         )
@@ -1861,6 +1956,7 @@ final class LauncherModel: ObservableObject {
         isAnswering = false
         wasStopped = false
         copied = false
+        ragSources = []
         claude.reset()
         api.reset()
         gemini.reset()
@@ -2881,6 +2977,8 @@ struct WelcomeView: View {
                 Divider().padding(.leading, 14)
                 Toggle(S.showChatgpt, isOn: $settings.showsChatGPT)
                     .padding(.horizontal, 14).padding(.vertical, 10)
+                Divider().padding(.leading, 14)
+                RagFoldersSection()
             }
             .toggleStyle(.switch)
             .controlSize(.small)
@@ -3130,6 +3228,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Self.retireClaudeLight()
         Task.detached { await OllamaStatus.refreshOwnModels() } // its first call is OllamaStatus.models():
         // it wakes a cold Ollama while the bar opens, so the first chat doesn't eat the 120 s timeout
+        // bring the local RAG index up to date for the configured folders
+        RagStore.shared.update(folders: Settings.shared.ragFolders)
         buildMainMenu()
         buildPanel()
         buildMenu()

@@ -33,7 +33,7 @@ public sealed class WelcomeWindow : Window
         Icon = new WindowIcon(Mascot.Icon());
 
         Settings.Shared.Changed += () => Dispatcher.UIThread.Post(Build);
-        Library.Shared.Changed += () => Dispatcher.UIThread.Post(UpdateFilesStatus);
+        LibraryHost.Changed += () => Dispatcher.UIThread.Post(UpdateFilesStatus);
         // Checked again on every visit: signing in happens in a terminal while the window waits.
         async void CheckAuth()
         {
@@ -153,7 +153,6 @@ public sealed class WelcomeWindow : Window
     // MARK: ask my files
 
     private TextBlock? _filesStatus;
-    private bool _filesNeedsModel;
 
     /// Folders for "Ask my files", what the index is doing, and the promise that nothing leaves the computer.
     private Control FilesCard()
@@ -209,15 +208,7 @@ public sealed class WelcomeWindow : Window
         _filesStatus = Look.Label(LibraryHost.StatusText, 11, Look.Secondary);
         _filesStatus.TextWrapping = TextWrapping.Wrap;
         _filesStatus.TextTrimming = TextTrimming.None;
-        _filesNeedsModel = LibraryHost.NeedsModel;
         var status = new DockPanel { Margin = new Thickness(14, 8, 14, 10) };
-        if (_filesNeedsModel)
-        {
-            var download = LinkButton(S.Download, () => _ = LibraryHost.PullModelAsync(() => Dispatcher.UIThread.Post(UpdateFilesStatus)));
-            download.Margin = new Thickness(10, 0, 0, 0);
-            DockPanel.SetDock(download, Dock.Right);
-            status.Children.Add(download);
-        }
         status.Children.Add(_filesStatus);
         card.Children.Add(status);
 
@@ -230,16 +221,10 @@ public sealed class WelcomeWindow : Window
         };
     }
 
-    /// New counts change the text only; the download link comes and goes with a full redraw.
     private void UpdateFilesStatus()
     {
-        if (_filesStatus == null) return;
-        if (LibraryHost.NeedsModel != _filesNeedsModel)
-        {
-            Build();
-            return;
-        }
-        _filesStatus.Text = LibraryHost.StatusText;
+        if (_filesStatus != null)
+            _filesStatus.Text = LibraryHost.StatusText;
     }
 
     private async void AddFolders()

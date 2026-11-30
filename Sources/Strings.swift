@@ -193,6 +193,9 @@ private let table: [String: [String]] = [
     "action_window": ["Switch to this window", "Перейти в это окно", "Zu diesem Fenster wechseln", "Ir a esta ventana", "Aller à cette fenêtre"],
     "action_note": ["System action", "Действие системы", "Systemaktion", "Acción del sistema", "Action système"],
     "action_hint": ["↩ run", "↩ выполнить", "↩ ausführen", "↩ ejecutar", "↩ exécuter"],
+    "rag_section": ["Knowledge folders", "База знаний", "Wissens-Ordner", "Carpetas de conocimiento", "Dossiers de connaissances"],
+    "rag_add": ["Add folder…", "Добавить папку…", "Ordner hinzufügen …", "Añadir carpeta…", "Ajouter un dossier…"],
+    "rag_remove": ["Remove", "Убрать", "Entfernen", "Quitar", "Retirer"],
 ]
 
 private func format(_ key: String, _ args: [String]) -> String {
@@ -372,4 +375,7 @@ enum S {
     static var actionWindow: String { format("action_window", []) }
     static var actionNote: String { format("action_note", []) }
     static var actionHint: String { format("action_hint", []) }
+    static var ragSection: String { format("rag_section", []) }
+    static var ragAdd: String { format("rag_add", []) }
+    static var ragRemove: String { format("rag_remove", []) }
 }

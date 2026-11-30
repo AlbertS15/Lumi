@@ -63,6 +63,9 @@ public static class S
         ["role_fix_refactor"] = new[] { "Fix & Refactor", "Исправить и отрефакторить", "Korrigieren & Refactoren", "Arreglar y refactorizar", "Corriger et refactorer" },
         ["role_concise"] = new[] { "Concise", "Кратко", "Knapp", "Conciso", "Concis" },
         ["role_translate"] = new[] { "Translate", "Перевод", "Übersetzen", "Traducir", "Traduire" },
+        ["rag_section"] = new[] { "Knowledge folders", "База знаний", "Wissens-Ordner", "Carpetas de conocimiento", "Dossiers de connaissances" },
+        ["rag_add"] = new[] { "Add folder…", "Добавить папку…", "Ordner hinzufügen …", "Añadir carpeta…", "Ajouter un dossier…" },
+        ["rag_remove"] = new[] { "Remove", "Убрать", "Entfernen", "Quitar", "Retirer" },
         ["auth_checking"] = new[] { "Checking Claude…", "Проверяю Claude…", "Claude wird geprüft…", "Comprobando Claude…", "Vérification de Claude…" },
         ["auth_ok"] = new[] { "Claude connected", "Claude подключён", "Claude verbunden", "Claude conectado", "Claude connecté" },
         ["auth_signed_out"] = new[] { "Claude: sign-in needed", "Claude: нужен вход", "Claude: Anmeldung nötig", "Claude: inicia sesión", "Claude : connexion requise" },
@@ -241,6 +244,9 @@ public static class S
     public static string RoleFixRefactor => F("role_fix_refactor");
     public static string RoleConcise => F("role_concise");
     public static string RoleTranslate => F("role_translate");
+    public static string RagSection => F("rag_section");
+    public static string RagAdd => F("rag_add");
+    public static string RagRemove => F("rag_remove");
     public static string AuthChecking => F("auth_checking");
     public static string AuthOk => F("auth_ok");
     public static string AuthSignedOut => F("auth_signed_out");
@@ -352,7 +358,8 @@ public static class S
     public static string Experimental => F("experimental");
     public static string FilesRowNote => F("files_row_note");
     public static string FilesPrivacy => F("files_privacy");
-    public static string FilesFormats => F("files_formats");
+    public static string FilesFormats =>
+        F("files_formats").Replace(".md,", ".md, .cs, .swift, .py, .json,");
     public static string FilesAddFolder => F("files_add_folder");
     public static string FilesRemoveFolder => F("files_remove_folder");
     public static string FilesStatusOff => F("files_status_off");
@@ -368,6 +375,11 @@ public static class S
     public static string FilesAnswerNote(string a0) => F("files_answer_note", a0);
     public static string FilesNoFolders => F("files_no_folders");
     public static string FilesStillIndexing(string a0, string a1) => F("files_still_indexing", a0, a1);
+    public static string FilesNoMatch => AnswerText.Localize(
+        "No matching excerpts in the chosen folders.", "В выбранных папках нет подходящих фрагментов.",
+        "Keine passenden Textstellen in den ausgewählten Ordnern.",
+        "No hay fragmentos coincidentes en las carpetas elegidas.",
+        "Aucun extrait correspondant dans les dossiers choisis.");
     public static string FilesEmpty => F("files_empty");
     public static string FilesNoChatModel => F("files_no_chat_model");
     public static string FilesFailed(string a0) => F("files_failed", a0);

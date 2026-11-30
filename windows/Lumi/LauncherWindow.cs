@@ -10,6 +10,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Lumi.Rag;
 
 namespace Lumi;
 
@@ -50,7 +51,7 @@ public sealed class LauncherWindow : Window
     private bool _hasAnswer;
     private bool _isAnswering;
     private AnswerContext? _answerContext;
-    private IReadOnlyList<string> _answerSources = Array.Empty<string>();
+    private IReadOnlyList<RagHit> _answerSources = Array.Empty<RagHit>();
     private bool _answerComplete;
     private int _copyVersion;
     /// The answer on screen came from the person's files; follow-ups go there too.
@@ -574,7 +575,7 @@ public sealed class LauncherWindow : Window
     {
         ++_copyVersion;
         _answerContext = null;
-        _answerSources = Array.Empty<string>();
+        _answerSources = Array.Empty<RagHit>();
         _copyMarkdown.Visibility = Visibility.Collapsed;
         _answerScroll.Visibility = Visibility.Collapsed;
         _footer.Visibility = Visibility.Collapsed;
@@ -611,7 +612,7 @@ public sealed class LauncherWindow : Window
         var connection = settings.Connection;
         var model = files ? S.FilesSearching : connection == null ? settings.ChoiceTitle : $"{connection.Name} ({connection.Model})";
         _answerContext = new AnswerContext(question, model, role);
-        _answerSources = Array.Empty<string>();
+        _answerSources = Array.Empty<RagHit>();
         _answerComplete = false;
         _copyMarkdown.Content = AnswerText.Copy;
         _copyMarkdown.Visibility = Visibility.Collapsed;
@@ -659,12 +660,12 @@ public sealed class LauncherWindow : Window
                 _error.Visibility = Visibility.Visible;
             }
         }
-        void OnSources(IReadOnlyList<string> paths, string sourceModel)
+        void OnSources(IReadOnlyList<RagHit> hits, string sourceModel)
         {
             if (requestId != _requestId) return;
-            _answerSources = paths;
+            _answerSources = hits;
             _answerContext = _answerContext! with { Model = sourceModel };
-            ShowSources(paths, sourceModel);
+            ShowSources(hits.Select(hit => hit.Chunk.Path).Distinct(LibraryIndex.PathComparer).ToArray(), sourceModel);
         }
 
         _claude.Cancel();

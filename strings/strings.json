@@ -1204,6 +1204,27 @@
       "↩ ausführen",
       "↩ ejecutar",
       "↩ exécuter"
+    ],
+    "rag_section": [
+      "Knowledge folders",
+      "База знаний",
+      "Wissens-Ordner",
+      "Carpetas de conocimiento",
+      "Dossiers de connaissances"
+    ],
+    "rag_add": [
+      "Add folder…",
+      "Добавить папку…",
+      "Ordner hinzufügen …",
+      "Añadir carpeta…",
+      "Ajouter un dossier…"
+    ],
+    "rag_remove": [
+      "Remove",
+      "Убрать",
+      "Entfernen",
+      "Quitar",
+      "Retirer"
     ]
   },
   "question_words": {

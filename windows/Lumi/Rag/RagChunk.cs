@@ -12,6 +12,21 @@ public static class RagChunker
         string directory, int size = 1200, int overlap = 200)
     {
         ValidateWindow(size, overlap);
+        foreach (var path in EnumerateFiles(directory))
+        {
+            if (!IsPlainText(path) || new FileInfo(path).Length > DocText.MaxBytes)
+                continue;
+
+            foreach (var chunk in Split(path, DocText.Read(path), size, overlap))
+                yield return chunk;
+        }
+    }
+
+    internal static bool IsPlainText(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".md" or ".txt" or ".cs" or ".swift" or ".py" or ".json";
+
+    internal static string[] EnumerateFiles(string directory)
+    {
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = true,
@@ -20,16 +35,7 @@ public static class RagChunker
         };
         var paths = Directory.GetFiles(Path.GetFullPath(directory), "*", options);
         Array.Sort(paths, StringComparer.Ordinal);
-        foreach (var path in paths)
-        {
-            if (Path.GetExtension(path).ToLowerInvariant() is not (".md" or ".txt" or ".cs" or ".swift" or ".py" or ".json"))
-                continue;
-            if (new FileInfo(path).Length > DocText.MaxBytes)
-                continue;
-
-            foreach (var chunk in Split(path, DocText.PlainText(File.ReadAllBytes(path)), size, overlap))
-                yield return chunk;
-        }
+        return paths;
     }
 
     /// Splits by UTF-16 character budget. Line ranges are one-based and inclusive.
