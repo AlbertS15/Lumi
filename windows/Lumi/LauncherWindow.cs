@@ -76,6 +76,7 @@ public sealed class LauncherWindow : Window
         _input.Background = Brushes.Transparent;
         _input.VerticalContentAlignment = VerticalAlignment.Center;
         _input.TextChanged += (_, _) => OnQueryChanged();
+        _input.ToolTip = AnswerText.RagShortcut;
         _input.PreviewKeyDown += OnKey;
 
         _placeholder = Theme.Label("", 22, Theme.Secondary);
@@ -130,6 +131,14 @@ public sealed class LauncherWindow : Window
         _asked.TextWrapping = TextWrapping.Wrap;
         _answer.IsReadOnly = true;
         _answer.TextWrapping = TextWrapping.Wrap;
+        _answer.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) return;
+            var offset = _answer.GetCharacterIndexFromPoint(e.GetPosition(_answer), false);
+            if (RagContext.CitationAt(_answer.Text, offset, _answerSources) is not { } chunk) return;
+            e.Handled = true;
+            OpenCitation(chunk);
+        };
         _answer.BorderThickness = new Thickness(0);
         _answer.Background = Brushes.Transparent;
         _answer.FontSize = 15;
@@ -468,6 +477,10 @@ public sealed class LauncherWindow : Window
                 RenderResults();
                 e.Handled = true;
                 break;
+            case Key.V when ctrl && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && !alt:
+                e.Handled = true;
+                AskWithContext();
+                break;
             case Key.Enter when ctrl && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift):
                 AskChatGpt();
                 e.Handled = true;
@@ -485,6 +498,31 @@ public sealed class LauncherWindow : Window
                 e.Handled = true;
                 break;
         }
+    }
+
+    private void AskWithContext()
+    {
+        var question = _input.Text.Trim();
+        if (question.Length == 0) return;
+
+        var selection = _answer.SelectedText;
+        var active = !_hasAnswer && _selection >= FirstHit && _selection < RowCount
+            ? _hits[_selection - FirstHit] : null;
+        string? clipboard = null;
+        if (string.IsNullOrWhiteSpace(selection) && (active == null || active.IsApp))
+        {
+            try
+            {
+                clipboard = Clipboard.ContainsFileDropList()
+                    ? Clipboard.GetFileDropList().Cast<string>().FirstOrDefault() : Clipboard.GetText();
+            }
+            catch (System.Runtime.InteropServices.ExternalException) { }
+        }
+
+        var fromSelection = !string.IsNullOrWhiteSpace(selection);
+        var context = fromSelection ? selection : active is { IsApp: false } ? active.Path : clipboard;
+        if (!string.IsNullOrWhiteSpace(context))
+            Ask(question, true, context, fromSelection);
     }
 
     private void Run(bool forceAsk, bool reveal)
@@ -602,7 +640,7 @@ public sealed class LauncherWindow : Window
         Ask(_asked.Text, _filesMode);
     }
 
-    private void Ask(string question, bool files = false)
+    private void Ask(string question, bool files = false, string? context = null, bool selection = false)
     {
         // The id of this question: callbacks that arrive after it is replaced or stopped are dropped.
         var requestId = ++_requestId;
@@ -617,7 +655,7 @@ public sealed class LauncherWindow : Window
         _copyMarkdown.Content = AnswerText.Copy;
         _copyMarkdown.Visibility = Visibility.Collapsed;
         _hasAnswer = true;
-        _filesMode = files;
+        _filesMode = files && context == null;
         _sources.Children.Clear();
         _sources.Visibility = Visibility.Collapsed;
         _filesNote.Visibility = Visibility.Collapsed;
@@ -665,7 +703,7 @@ public sealed class LauncherWindow : Window
             if (requestId != _requestId) return;
             _answerSources = hits;
             _answerContext = _answerContext! with { Model = sourceModel };
-            ShowSources(hits.Select(hit => hit.Chunk.Path).Distinct(LibraryIndex.PathComparer).ToArray(), sourceModel);
+            ShowSources(hits, sourceModel);
         }
 
         _claude.Cancel();
@@ -674,7 +712,7 @@ public sealed class LauncherWindow : Window
         _codex.Cancel();
         _openCode.Cancel();
         _files.Cancel();
-        if (files) _files.Ask(question, Post, OnSources, OnText, OnDone, role.Instruction);
+        if (files) _files.Ask(question, Post, OnSources, OnText, OnDone, role.Instruction, context, selection);
         else if (connection != null) _api.Ask(question, connection, Post, OnText, OnDone, role.Instruction);
         else if (settings.GeminiModel is GeminiModel g) _gemini.Ask(question, g, Post, OnText, OnDone, role.Instruction);
         else if (settings.IsCodex) _codex.Ask(question, Post, OnText, OnDone, role.Instruction);
@@ -683,17 +721,18 @@ public sealed class LauncherWindow : Window
     }
 
     /// The files an answer from "Ask my files" was drawn from, each opening on a click, and which local model answered.
-    private void ShowSources(IReadOnlyList<string> paths, string model)
+    private void ShowSources(IReadOnlyList<RagHit> hits, string model)
     {
         _answer.Text = S.Thinking;
         _sources.Children.Clear();
         _sources.Children.Add(new TextBlock { Text = S.FilesSources, FontSize = 12, Foreground = Theme.Secondary, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
-        foreach (var path in paths)
+        foreach (var chunk in hits.Select(hit => hit.Chunk).DistinctBy(RagPrompt.Citation))
         {
             var link = new Button
             {
-                Content = "📄 " + System.IO.Path.GetFileName(path),
-                ToolTip = path,
+                Content = RagPrompt.Citation(chunk),
+                IsEnabled = RagContext.IsFile(chunk),
+                ToolTip = chunk.Path,
                 FontSize = 12,
                 Foreground = Theme.Accent,
                 Background = Brushes.Transparent,
@@ -702,17 +741,18 @@ public sealed class LauncherWindow : Window
                 Margin = new Thickness(0, 0, 12, 2),
                 Cursor = Cursors.Hand,
             };
-            link.Click += (_, _) =>
-            {
-                try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-                catch { System.Media.SystemSounds.Beep.Play(); }
-                HideBar();
-            };
+            link.Click += (_, _) => OpenCitation(chunk);
             _sources.Children.Add(link);
         }
         _sources.Visibility = Visibility.Visible;
         _filesNote.Text = "🔒 " + S.FilesAnswerNote(model);
         _filesNote.Visibility = Visibility.Visible;
+    }
+
+    private void OpenCitation(RagChunk chunk)
+    {
+        RagContext.Open(chunk);
+        HideBar();
     }
 
     private async Task CopyMarkdownAsync()

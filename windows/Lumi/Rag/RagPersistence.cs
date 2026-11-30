@@ -12,9 +12,10 @@ public sealed record RagSnapshot(RagIndex Index, int FileCount, int ChunkCount, 
 /// Stores source chunks and file stamps. BM25 postings are built in memory from the saved chunks.
 public sealed class RagPersistence(string indexPath)
 {
-    internal const int FormatVersion = 1;
+    internal const int FormatVersion = 2;
 
-    private sealed record FileEntry(DateTime LastWriteTimeUtc, long Size, RagChunk[] Chunks);
+    private sealed record FileEntry(DateTime LastWriteTimeUtc, long Size, RagChunk[] Chunks,
+        string? Model = null, Dictionary<int, float[]>? Embeddings = null);
     private sealed record IndexFile(int Version, Dictionary<string, FileEntry> Files);
 
     private readonly string _indexPath = Path.GetFullPath(indexPath);
@@ -103,6 +104,56 @@ public sealed class RagPersistence(string indexPath)
             _needsSave = false;
             _files = next;
             return _snapshot = snapshot;
+        }
+    }
+
+    internal float[]? GetEmbedding(string model, RagChunk chunk)
+    {
+        lock (_gate)
+        {
+            if (_files == null || !_files.TryGetValue(chunk.Path, out var file) ||
+                file.Model != model || file.Embeddings == null)
+                return null;
+
+            return file.Embeddings.GetValueOrDefault(Array.IndexOf(file.Chunks, chunk));
+        }
+    }
+
+    internal void SaveEmbeddings(string model, IReadOnlyDictionary<RagChunk, float[]> embeddings,
+        CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_files == null)
+                return;
+
+            var next = new Dictionary<string, FileEntry>(_files, LibraryIndex.PathComparer);
+            var changed = false;
+            foreach (var group in embeddings.GroupBy(pair => pair.Key.Path, LibraryIndex.PathComparer))
+            {
+                if (!_files.TryGetValue(group.Key, out var file))
+                    continue;
+
+                var vectors = file.Model == model && file.Embeddings != null
+                    ? new Dictionary<int, float[]>(file.Embeddings) : new Dictionary<int, float[]>();
+                foreach (var (chunk, vector) in group)
+                {
+                    var index = Array.IndexOf(file.Chunks, chunk);
+                    if (index < 0)
+                        continue;
+
+                    vectors[index] = vector;
+                    next[group.Key] = file with { Model = model, Embeddings = vectors };
+                    changed = true;
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!changed)
+                return;
+
+            Save(next);
+            _files = next;
         }
     }
 

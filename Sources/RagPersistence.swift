@@ -4,12 +4,14 @@
 
 import Foundation
 
-final class RagStore {
+final class RagStore: RagEmbeddingCache {
     static let shared = RagStore()
 
     private let queue = DispatchQueue(label: "lumi.rag.store", qos: .utility)
     private let index = RagIndex()
     private var stamps: [String: Stamp] = [:]
+    /// Cached chunk embeddings for the hybrid reranker; queue-confined.
+    private var embeddings: [String: [Float]] = [:]
 
     private struct Stamp: Codable, Equatable {
         var mtime: Double
@@ -27,11 +29,17 @@ final class RagStore {
         var version: Int
         var files: [String: Stamp]
         var chunks: [StoredChunk]
+        /// Embedding cache (hybrid Ollama reranker); keyed by RagStore.embedKey.
+        var embedVersion: Int?
+        var embeddings: [String: [Float]]?
     }
 
     /// Version of the on-disk format; an index saved by another version is discarded
     /// and rebuilt from scratch.
     static let formatVersion = 1
+    /// Version of the embedding cache; a bump drops the cached vectors (different
+    /// model or dimension) while keeping the chunk index itself.
+    static let embeddingVersion = 1
 
     static var fileURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -39,17 +47,54 @@ final class RagStore {
     }
 
     init() {
+        // The hybrid reranker makes search better when Ollama with an embedding
+        // model is around, and silently falls back to pure BM25 when not.
+        index.reranker = RagOllamaReranker(cache: self)
         queue.async { [weak self] in self?.restore() }
     }
 
     /// Loads the saved index. A version mismatch or a corrupt file starts empty —
-    /// the next update() rebuilds everything.
+    /// the next update() rebuilds everything. Embeddings survive only when their
+    /// cache version matches.
     private func restore() {
         guard let data = try? Data(contentsOf: Self.fileURL),
               let file = try? JSONDecoder().decode(IndexFile.self, from: data),
               file.version == Self.formatVersion else { return }
         stamps = file.files
         index.setChunks(file.chunks.map { RagChunk(path: $0.path, startLine: $0.startLine, endLine: $0.endLine, text: $0.text) })
+        if file.embedVersion == Self.embeddingVersion {
+            embeddings = file.embeddings ?? [:]
+        } else {
+            embeddings = [:]
+        }
+    }
+
+    // MARK: Embedding cache (RagEmbeddingCache) — call only from the store queue.
+
+    /// Cache key: path + line range + a stable hash of the chunk text, so an edited
+    /// chunk never reuses a stale vector.
+    func embedKey(_ chunk: RagChunk) -> String {
+        "\(chunk.path)#\(chunk.startLine)-\(chunk.endLine)#\(fnv1a(chunk.text))"
+    }
+
+    /// FNV-1a 64-bit: stable across launches, unlike String.hash.
+    func fnv1a(_ s: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in s.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return hash
+    }
+
+    func cachedEmbedding(for chunk: RagChunk) -> [Float]? { embeddings[embedKey(chunk)] }
+
+    func storeEmbedding(for chunk: RagChunk, _ vector: [Float]) { embeddings[embedKey(chunk)] = vector }
+
+    /// Drops embeddings whose chunk no longer exists in the index.
+    private func pruneEmbeddings() {
+        let live = Set(index.chunks.map { embedKey($0) })
+        embeddings = embeddings.filter { live.contains($0.key) }
     }
 
     /// Brings the index in line with `folders`: reads and chunks only new or changed
@@ -83,6 +128,7 @@ final class RagStore {
             }
             self.stamps = current
             self.index.setChunks(kept + fresh)
+            self.pruneEmbeddings()
             self.save()
             done?(self.index.chunks.count, reindexed)
         }
@@ -91,7 +137,13 @@ final class RagStore {
     func search(_ query: String, limit: Int = 5, done: @escaping ([RagHit]) -> Void) {
         queue.async { [weak self] in
             guard let self else { return done([]) }
-            done(self.index.search(query, limit: limit))
+            // Hybrid rerank over a wider BM25 candidate pool (mirrors C# SearchAsync);
+            // with no Ollama the reranker returns the candidates in BM25 order.
+            let known = self.embeddings.count
+            let hits = self.index.searchWithReranker(query, limit: limit)
+            // Freshly computed embeddings are worth the write: they survive restarts.
+            if self.embeddings.count != known { self.save() }
+            done(hits)
         }
     }
 
@@ -100,6 +152,7 @@ final class RagStore {
         queue.async { [weak self] in
             guard let self else { return }
             self.stamps = [:]
+            self.embeddings = [:]
             self.index.setChunks([])
             try? FileManager.default.removeItem(at: Self.fileURL)
             done?()
@@ -112,7 +165,9 @@ final class RagStore {
         let file = IndexFile(
             version: Self.formatVersion,
             files: stamps,
-            chunks: index.chunks.map { StoredChunk(path: $0.path, startLine: $0.startLine, endLine: $0.endLine, text: $0.text) })
+            chunks: index.chunks.map { StoredChunk(path: $0.path, startLine: $0.startLine, endLine: $0.endLine, text: $0.text) },
+            embedVersion: Self.embeddingVersion,
+            embeddings: embeddings)
         guard let data = try? JSONEncoder().encode(file) else { return }
         let url = Self.fileURL
         let tmp = url.appendingPathExtension("tmp")

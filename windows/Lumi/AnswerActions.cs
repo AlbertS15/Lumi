@@ -30,6 +30,10 @@ internal static class AnswerText
 {
     internal static string Role => Localize("Role", "Роль", "Rolle", "Rol", "Rôle");
     internal static string Copy => Localize("Copy Markdown", "Копировать Markdown", "Markdown kopieren", "Copiar Markdown", "Copier en Markdown");
+    internal static string RagShortcut => Localize(
+        "Ctrl+Shift+V: ask about the selection or clipboard", "Ctrl+Shift+V: спросить о выделении или буфере",
+        "Strg+Umschalt+V: Auswahl oder Zwischenablage befragen", "Ctrl+Mayús+V: preguntar sobre la selección o el portapapeles",
+        "Ctrl+Maj+V : interroger la sélection ou le presse-papiers");
     internal static string Copied => Localize("Copied", "Скопировано", "Kopiert", "Copiado", "Copié");
     internal static string CopyFailed => Localize("Copy failed", "Не удалось скопировать", "Kopieren fehlgeschlagen", "No se pudo copiar", "Échec de la copie");
 

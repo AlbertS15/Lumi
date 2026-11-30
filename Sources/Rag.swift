@@ -12,7 +12,7 @@ import Foundation
 
 /// One contiguous piece of one file. `startLine`/`endLine` are real 1-based line
 /// numbers of the source file — no length-based estimation anywhere.
-struct RagChunk {
+struct RagChunk: Hashable {
     let path: String
     let startLine: Int
     let endLine: Int
@@ -20,7 +20,7 @@ struct RagChunk {
 
     /// [file:startLine-endLine]; path separators normalized to `/`, CR/LF stripped.
     var citation: String {
-        var p = path
+        let p = path
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\\", with: "/")
@@ -118,7 +118,7 @@ enum RagTokenizer {
 
 // MARK: - BM25 index
 
-struct RagHit {
+struct RagHit: Hashable {
     let chunk: RagChunk
     let score: Double
 }
@@ -175,9 +175,9 @@ final class RagIndex {
         avgLength = newLength.isEmpty ? 0 : Double(newLength.reduce(0, +)) / Double(newLength.count)
     }
 
-    /// BM25 search, deterministic on equal scores (lower document index wins,
-    /// mirroring the C# ThenBy). Empty result for an empty index or a query
-    /// with no matches — never an error.
+    /// Pure BM25 search (mirrors RagIndex.Search in C#): deterministic on equal
+    /// scores (lower document index wins), empty result for an empty index or a
+    /// query with no matches — never an error. Reranking is the caller's step.
     func search(_ query: String, limit: Int = 5) -> [RagHit] {
         precondition(limit >= 0, "limit must be non-negative")
         if limit == 0 { return [] }
@@ -196,12 +196,20 @@ final class RagIndex {
             }
         }
 
-        let hits = scores.indices
+        return scores.indices
             .filter { scores[$0] > 0 }
             .sorted { scores[$0] == scores[$1] ? $0 < $1 : scores[$0] > scores[$1] }
             .prefix(limit)
             .map { RagHit(chunk: chunks[$0], score: scores[$0]) }
-        return reranker?.rerank(query: query, hits: hits) ?? hits
+    }
+
+    /// Mirrors RagIndex.SearchAsync: a wider BM25 candidate pool, reordered by the
+    /// reranker hook when one is installed; without a reranker — plain BM25.
+    func searchWithReranker(_ query: String, limit: Int = 5, candidateLimit: Int = 20) -> [RagHit] {
+        guard let reranker else { return search(query, limit: limit) }
+        let candidates = search(query, limit: max(limit, candidateLimit))
+        guard !candidates.isEmpty else { return [] }
+        return Array(reranker.rerank(query: query, hits: candidates).prefix(limit))
     }
 }
 

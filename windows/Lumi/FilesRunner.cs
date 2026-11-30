@@ -17,6 +17,7 @@ public static class LibraryHost
     private static Timer? _timer;
     private static readonly RagPersistence Index = new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lumi", "library", "rag-index.bin"));
+    internal static OllamaRagReranker Reranker { get; } = new(Index);
     private static readonly object RefreshGate = new();
     private static volatile string[]? _folders;
     private sealed record IndexStatus(RagSnapshot? Snapshot, string? Error);
@@ -131,7 +132,7 @@ public sealed class FilesRunner
 
     /// The callbacks run on the UI thread through `post`; onSources gets the files used and the model's name.
     public void Ask(string question, Action<Action> post, Action<IReadOnlyList<RagHit>, string> onSources,
-        Action<string> onText, Action<string?> onDone, string? roleInstruction = null)
+        Action<string> onText, Action<string?> onDone, string? roleInstruction = null, string? context = null, bool selection = false)
     {
         Cancel();
         var cts = new CancellationTokenSource();
@@ -144,17 +145,17 @@ public sealed class FilesRunner
             void Post(Action a) => post(() => { if (Current()) a(); });
             try
             {
-                if (!LibraryHost.IsEnabled)
+                if (context == null && !LibraryHost.IsEnabled)
                 {
                     Post(() => onDone(S.FilesNoFolders));
                     return;
                 }
 
-                var snapshot = LibraryHost.RefreshIndex(token);
-                var hits = snapshot.Index.Search(question);
+                var snapshot = context == null ? LibraryHost.RefreshIndex(token) : null;
+                var hits = snapshot != null ? snapshot.Index.Search(question, 20) : RagContext.Find(question, context!, selection);
                 if (hits.Count == 0)
                 {
-                    Post(() => onDone(snapshot.ChunkCount == 0 ? S.FilesEmpty : S.FilesNoMatch));
+                    Post(() => onDone((snapshot?.ChunkCount ?? 0) == 0 ? S.FilesEmpty : S.FilesNoMatch));
                     return;
                 }
 
@@ -173,6 +174,9 @@ public sealed class FilesRunner
                     return;
                 }
 
+                if (snapshot != null && models.Any(item => !item.Remote && item.Is(OllamaRagReranker.DefaultModel)))
+                    hits = await LibraryHost.Reranker.RerankAsync(question, hits, token);
+                hits = hits.Take(5).ToArray();
                 Post(() => onSources(hits, model));
 
                 var prompt = RagPrompt.Build(question, hits);

@@ -189,6 +189,143 @@ public sealed class RagTests
         Assert.Equal(0, corpus.Open().Refresh(Array.Empty<string>(), CancellationToken.None).FileCount);
     }
 
+    [Fact]
+    public async Task OllamaReranksOnlyTopTwentyBm25CandidatesByCosine()
+    {
+        using var corpus = new Corpus();
+        var index = new RagIndex(Enumerable.Range(0, 25).Select(i => Chunk($"term item{i}")));
+        string[] inputs = Array.Empty<string>();
+        var reranker = new OllamaRagReranker(corpus.Open(), (texts, _) =>
+        {
+            inputs = texts;
+            return Task.FromResult(texts.Select(text => text switch
+            {
+                "search_query: term" => new[] { 1f, 0f },
+                "search_document: term item19" => new[] { 0.1f, 0f },
+                "search_document: term item20" => new[] { 1f, 0f },
+                _ => new[] { 0f, 100f },
+            }).ToArray());
+        });
+
+        var hits = await index.SearchAsync("term", limit: 3, reranker: reranker, cancellationToken: CancellationToken.None);
+        Assert.Equal(21, inputs.Length);
+        Assert.DoesNotContain("search_document: term item20", inputs);
+        Assert.Equal(new[] { "term item19", "term item0", "term item1" }, hits.Select(hit => hit.Chunk.Text));
+    }
+
+    [Fact]
+    public async Task OllamaUnavailableOrMissingModelPreservesBm25Order()
+    {
+        using var corpus = new Corpus();
+        var index = new RagIndex(new[] { Chunk("term"), Chunk("term filler") });
+        foreach (var missingModel in new[] { false, true })
+        {
+            var handler = new EmbedHandler((_, _) =>
+            {
+                if (!missingModel) throw new System.Net.Http.HttpRequestException("connection refused");
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound)
+                {
+                    Content = new System.Net.Http.StringContent("""{"error":"model not found"}"""),
+                };
+            });
+            using var client = new System.Net.Http.HttpClient(handler);
+            var reranker = new OllamaRagReranker(corpus.Open(), client);
+            var hits = await index.SearchAsync("term", reranker: reranker, cancellationToken: CancellationToken.None);
+            Assert.Equal(index.Search("term"), hits);
+            Assert.Equal(1, handler.Calls);
+        }
+    }
+
+    [Fact]
+    public async Task OllamaFallsBackToLegacyEndpoint()
+    {
+        using var corpus = new Corpus();
+        var handler = new EmbedHandler((request, _) =>
+            request.RequestUri!.AbsolutePath switch
+            {
+                "/api/embed" => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound)
+                {
+                    Content = new System.Net.Http.StringContent("404 page not found"),
+                },
+                "/api/embeddings" => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent("""{"embedding":[1,0]}"""),
+                },
+                _ => throw new InvalidOperationException("Unexpected Ollama endpoint"),
+            });
+        using var client = new System.Net.Http.HttpClient(handler);
+        var candidate = new RagHit(Chunk("term"), 1);
+        var reranker = new OllamaRagReranker(corpus.Open(), client);
+        Assert.Same(candidate, Assert.Single(await reranker.RerankAsync("term", new[] { candidate }, CancellationToken.None)));
+        Assert.Equal(3, handler.Calls);
+    }
+
+    [Fact]
+    public async Task PersistenceReusesEmbeddingsAfterRestartAndInvalidatesChangedFiles()
+    {
+        using var corpus = new Corpus();
+        var path = corpus.Write("notes.md", "term");
+        var store = corpus.Open();
+        var initial = store.Refresh(corpus.Folders, CancellationToken.None);
+        var reranker = new OllamaRagReranker(store, (texts, _) =>
+            Task.FromResult(texts.Select(_ => new[] { 1f, 0f }).ToArray()));
+        await reranker.RerankAsync("term", initial.Index.Search("term"), CancellationToken.None);
+
+        var reopened = corpus.Open();
+        var snapshot = reopened.Refresh(corpus.Folders, CancellationToken.None);
+        var chunk = Assert.Single(snapshot.Index.Search("term")).Chunk;
+        Assert.Equal(new[] { 1f, 0f }, reopened.GetEmbedding(OllamaRagReranker.DefaultModel, chunk));
+        Assert.Null(reopened.GetEmbedding("other-model", chunk));
+
+        string[] inputs = Array.Empty<string>();
+        var cached = new OllamaRagReranker(reopened, (texts, _) =>
+        {
+            inputs = texts;
+            return Task.FromResult(new[] { new[] { 1f, 0f } });
+        });
+        await cached.RerankAsync("term", snapshot.Index.Search("term"), CancellationToken.None);
+        Assert.Equal(new[] { "search_query: term" }, inputs);
+
+        File.WriteAllText(path, "term updated");
+        var changed = reopened.Refresh(corpus.Folders, CancellationToken.None);
+        Assert.Null(reopened.GetEmbedding(OllamaRagReranker.DefaultModel, chunk));
+        Assert.Null(reopened.GetEmbedding(OllamaRagReranker.DefaultModel, Assert.Single(changed.Index.Search("term")).Chunk));
+    }
+
+    [Fact]
+    public void OneOffPathPreservesLinesAndOnlyRetrievedCitationsAreOpenable()
+    {
+        using var corpus = new Corpus();
+        var path = corpus.Write("notes[1].md", "\r\nalpha");
+        var hits = RagContext.Find("summarize", path, selection: false);
+        var chunk = Assert.Single(hits).Chunk;
+        Assert.Equal(new RagChunk(path, 1, 2, "\nalpha"), chunk);
+        var label = RagPrompt.Citation(chunk);
+        var answer = "See " + label;
+        Assert.Equal(chunk, RagContext.CitationAt(answer, answer.Length - 2, hits));
+        Assert.Null(RagContext.CitationAt(answer, answer.Length - 2, Array.Empty<RagHit>()));
+        Assert.Null(RagContext.CitationAt(answer.Replace(":1-2]", ":3-4]"), answer.Length - 2, hits));
+        Assert.False(File.Exists(corpus.IndexPath));
+
+        var selected = Assert.Single(RagContext.Find("summarize", path, selection: true));
+        Assert.Equal("selection", selected.Chunk.Path);
+        Assert.False(RagContext.IsFile(selected.Chunk));
+    }
+
+    private sealed class EmbedHandler(
+        Func<System.Net.Http.HttpRequestMessage, CancellationToken, System.Net.Http.HttpResponseMessage> respond)
+        : System.Net.Http.HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(respond(request, cancellationToken));
+        }
+    }
+
     private sealed class Corpus : IDisposable
     {
         private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory();

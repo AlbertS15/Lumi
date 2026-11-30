@@ -1969,6 +1969,101 @@ final class LauncherModel: ObservableObject {
     }
 }
 
+// MARK: - Citations and selected text
+
+/// Opens RAG citations [file:startLine-endLine]: in VS Code / Cursor (`-g` jumps to
+/// the line) when one is installed, else in the default editor for the file type.
+enum CitationOpener {
+    /// [path:startLine-endLine]; the path may not contain ] or newlines.
+    static let pattern = #"\[[^\[\]\n]+:\d+-\d+\]"#
+
+    static func url(for citation: String) -> URL? {
+        guard let match = CitationOpener.parse(citation) else { return nil }
+        var components = URLComponents()
+        components.scheme = "lumi-cite"
+        components.host = "open"
+        components.queryItems = [
+            URLQueryItem(name: "path", value: match.path),
+            URLQueryItem(name: "start", value: String(match.start)),
+            URLQueryItem(name: "end", value: String(match.end)),
+        ]
+        return components.url
+    }
+
+    /// Parses "[path:startLine-endLine]" without regex: the path is everything
+    /// before the last colon that is followed by two number groups split by a dash.
+    static func parse(_ citation: String) -> (path: String, start: Int, end: Int)? {
+        guard citation.hasPrefix("["), citation.hasSuffix("]") else { return nil }
+        let inner = citation.dropFirst().dropLast()
+        guard let dash = inner.lastIndex(of: "-") else { return nil }
+        let endPart = inner[inner.index(after: dash)...]
+        guard !endPart.isEmpty, endPart.allSatisfy(\.isNumber), let end = Int(endPart) else { return nil }
+        let head = inner[..<dash]
+        guard let colon = head.lastIndex(of: ":") else { return nil }
+        let startPart = head[head.index(after: colon)...]
+        guard !startPart.isEmpty, startPart.allSatisfy(\.isNumber), let start = Int(startPart) else { return nil }
+        let path = String(head[..<colon])
+        return path.isEmpty ? nil : (path, start, end)
+    }
+
+    static func open(_ url: URL) {
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let path = items.first(where: { $0.name == "path" })?.value,
+              let start = items.first(where: { $0.name == "start" })?.value.flatMap(Int.init) else {
+            NSSound.beep()
+            return
+        }
+        open(path: path, startLine: start)
+    }
+
+    static func open(path: String, startLine: Int) {
+        guard FileManager.default.fileExists(atPath: path) else { NSSound.beep(); return }
+        if let editor = editorCommand(for: path) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: editor)
+            p.arguments = ["-g", "\(path):\(startLine)"]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+        } else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
+    }
+
+    /// `code` (VS Code) or `cursor`, whichever is installed; nil means "no editor CLI".
+    static func editorCommand(for path: String) -> String? {
+        for name in ["code", "cursor"] {
+            for dir in ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.local/bin"] {
+                let candidate = dir + "/" + name
+                if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+            }
+        }
+        return nil
+    }
+}
+
+/// The text selected in the frontmost app, via the Accessibility API. Returns nil
+/// (never crashes, never blocks the UI) when Accessibility rights are missing, the
+/// focused element exposes no selected text, or the app is slow to answer.
+enum SelectedText {
+    static let maxLength = 2000
+
+    /// Synchronous and potentially slow on a busy app — call from a background queue.
+    static func grab() -> String? {
+        guard AXIsProcessTrusted() else { return nil } // no rights — silently skip, no prompt
+        let systemWide = AXUIElementCreateSystemWide()
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              focused != nil else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(focused as! AXUIElement, kAXSelectedTextAttribute as CFString, &value) == .success,
+              let text = value as? String else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return trimmed.count > maxLength ? String(trimmed.prefix(maxLength)) : trimmed
+    }
+}
+
 // MARK: - Views
 
 struct LauncherView: View {
@@ -2158,11 +2253,36 @@ struct AnswerView: View {
         .padding(.horizontal, 18)
         .padding(.bottom, 10)
         .animation(.easeOut(duration: 0.2), value: model.copied)
+        .environment(\.openURL, OpenURLAction { url in handleCitationClick(url) })
     }
 
     private func markdown(_ s: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: s, options: options)) ?? AttributedString(s)
+        var attr = (try? AttributedString(markdown: s, options: options)) ?? AttributedString(s)
+        // Citations [file:startLine-endLine] become links: a click opens the file
+        // at that line in the default editor.
+        var range = attr.startIndex..<attr.endIndex
+        while let found = attr[range].range(of: CitationOpener.pattern, options: [.regularExpression]) {
+            let citation = String(attr[found].characters)
+            if let url = CitationOpener.url(for: citation) {
+                attr[found].link = url
+                attr[found].underlineStyle = .single
+            }
+            if found.upperBound > range.upperBound { break }
+            range = found.upperBound..<attr.endIndex
+        }
+        return attr
+    }
+
+    /// Clicks on citation links; other links (rare in answers) open as usual.
+    @Environment(\.openURL) private var openURLAction
+
+    private func handleCitationClick(_ url: URL) -> OpenURLAction.Result {
+        if url.scheme == "lumi-cite" {
+            CitationOpener.open(url)
+            return .handled
+        }
+        return .systemAction
     }
 }
 
@@ -3563,6 +3683,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showPanel() {
         // A fresh start after a few minutes away, like Spotlight; a quick reopen keeps the answer.
         if Date().timeIntervalSince(hiddenAt) > 300 { model.resetIfStale() }
+        // A selection made before summoning the bar becomes the draft question.
+        // AX can answer slowly on a busy app — it never touches the main thread.
+        if model.query.isEmpty, model.answer == nil {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let text = SelectedText.grab() else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.panel.isVisible, self.model.query.isEmpty, self.model.answer == nil else { return }
+                    self.model.query = text
+                }
+            }
+        }
         resized()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
