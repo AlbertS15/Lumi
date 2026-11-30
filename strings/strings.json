@@ -134,6 +134,90 @@
       "Copiar",
       "Copier"
     ],
+    "copy_markdown": [
+      "Copy as Markdown",
+      "Копировать в Markdown",
+      "Als Markdown kopieren",
+      "Copiar en Markdown",
+      "Copier en Markdown"
+    ],
+    "copied": [
+      "Copied",
+      "Скопировано",
+      "Kopiert",
+      "Copiado",
+      "Copié"
+    ],
+    "md_partial": [
+      "partial answer",
+      "частичный ответ",
+      "unvollständige Antwort",
+      "respuesta parcial",
+      "réponse partielle"
+    ],
+    "md_model": [
+      "Model",
+      "Модель",
+      "Modell",
+      "Modelo",
+      "Modèle"
+    ],
+    "md_role": [
+      "Role",
+      "Роль",
+      "Rolle",
+      "Rol",
+      "Rôle"
+    ],
+    "md_sources": [
+      "Sources",
+      "Источники",
+      "Quellen",
+      "Fuentes",
+      "Sources"
+    ],
+    "role_section": [
+      "Role",
+      "Роль",
+      "Rolle",
+      "Rol",
+      "Rôle"
+    ],
+    "role_default": [
+      "Default",
+      "Обычная",
+      "Standard",
+      "Predeterminado",
+      "Par défaut"
+    ],
+    "role_code_review": [
+      "Code Review",
+      "Ревью кода",
+      "Code-Review",
+      "Revisión de código",
+      "Revue de code"
+    ],
+    "role_fix_refactor": [
+      "Fix & Refactor",
+      "Исправить и отрефакторить",
+      "Korrigieren & Refactoren",
+      "Arreglar y refactorizar",
+      "Corriger et refactorer"
+    ],
+    "role_concise": [
+      "Concise",
+      "Кратко",
+      "Knapp",
+      "Conciso",
+      "Concis"
+    ],
+    "role_translate": [
+      "Translate",
+      "Перевод",
+      "Übersetzen",
+      "Traducir",
+      "Traduire"
+    ],
     "auth_checking": [
       "Checking Claude…",
       "Проверяю Claude…",
@@ -651,6 +735,48 @@
       "Codex meldete einen Fehler: {0}",
       "Codex devolvió un error: {0}",
       "Codex a renvoyé une erreur : {0}"
+    ],
+    "opencode_title": [
+      "OpenCode",
+      "OpenCode",
+      "OpenCode",
+      "OpenCode",
+      "OpenCode"
+    ],
+    "note_opencode": [
+      "via the OpenCode CLI's own login",
+      "через вход в самом OpenCode CLI",
+      "über die Anmeldung des OpenCode-CLI",
+      "con la sesión del propio CLI de OpenCode",
+      "via la connexion du CLI OpenCode"
+    ],
+    "opencode_section": [
+      "OpenCode (CLI)",
+      "OpenCode (CLI)",
+      "OpenCode (CLI)",
+      "OpenCode (CLI)",
+      "OpenCode (CLI)"
+    ],
+    "err_no_opencode": [
+      "OpenCode CLI not found. Install it: `brew install sst/tap/opencode` (or `curl -fsSL https://opencode.ai/install | bash`).",
+      "OpenCode CLI не найден. Установите его: `brew install sst/tap/opencode` (или `curl -fsSL https://opencode.ai/install | bash`).",
+      "OpenCode-CLI nicht gefunden. Installieren: `brew install sst/tap/opencode` (oder `curl -fsSL https://opencode.ai/install | bash`).",
+      "No se encontró OpenCode CLI. Instálalo: `brew install sst/tap/opencode` (o `curl -fsSL https://opencode.ai/install | bash`).",
+      "OpenCode CLI introuvable. Installez-le : `brew install sst/tap/opencode` (ou `curl -fsSL https://opencode.ai/install | bash`)."
+    ],
+    "err_opencode_login": [
+      "OpenCode has no provider. Run `opencode auth login` in a terminal and add one.",
+      "У OpenCode нет провайдера. Выполните `opencode auth login` в терминале и добавьте его.",
+      "OpenCode hat keinen Anbieter. Führen Sie `opencode auth login` im Terminal aus und fügen Sie einen hinzu.",
+      "OpenCode no tiene proveedor. Ejecuta `opencode auth login` en la terminal y añade uno.",
+      "OpenCode n'a aucun fournisseur. Lancez `opencode auth login` dans un terminal et ajoutez-en un."
+    ],
+    "err_opencode": [
+      "OpenCode returned an error: {0}",
+      "OpenCode вернул ошибку: {0}",
+      "OpenCode meldete einen Fehler: {0}",
+      "OpenCode devolvió un error: {0}",
+      "OpenCode a renvoyé une erreur : {0}"
     ],
     "quit_app": [
       "Quit Lumi",

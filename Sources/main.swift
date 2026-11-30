@@ -95,6 +95,9 @@ final class FileSearch: NSObject {
     static func isNoise(_ path: String) -> Bool { Logic.isNoise(path) }
 
     func stop() {
+        // A debounced start that hasn't fired yet must not open a query under an open answer.
+        pending?.cancel()
+        pending = nil
         if let q = query {
             q.stop()
             NotificationCenter.default.removeObserver(self, name: nil, object: q)
@@ -198,16 +201,19 @@ enum ServicePreset: String, CaseIterable, Identifiable {
 enum Keychain {
     private static let service = "io.github.alberts15.claudelight"
 
-    static func set(_ key: String, for id: UUID) {
+    @discardableResult
+    static func set(_ key: String, for id: UUID) -> Bool {
         delete(id)
-        guard !key.isEmpty else { return }
+        guard !key.isEmpty else { return true }
         let item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: id.uuidString,
             kSecValueData as String: Data(key.utf8),
         ]
-        SecItemAdd(item as CFDictionary, nil)
+        // A locked or unavailable keychain must not silently swallow the key: the connection
+        // would then save without it and every request would fail with a bare 401.
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
     static func get(_ id: UUID) -> String? {
@@ -262,6 +268,7 @@ enum Choice: Hashable {
     case claude(ClaudeModel)
     case gemini(GeminiModel)
     case codex
+    case opencode
     case custom(UUID)
 
     var stored: String {
@@ -269,6 +276,7 @@ enum Choice: Hashable {
         case let .claude(m): return "claude:" + m.rawValue
         case let .gemini(m): return "gemini:" + m.rawValue
         case .codex: return "codex:"
+        case .opencode: return "opencode:"
         case let .custom(id): return "custom:" + id.uuidString
         }
     }
@@ -278,12 +286,74 @@ enum Choice: Hashable {
             self = .custom(id)
         } else if stored.hasPrefix("codex:") {
             self = .codex
+        } else if stored.hasPrefix("opencode:") {
+            self = .opencode
         } else if stored.hasPrefix("gemini:") {
             self = .gemini(GeminiModel(rawValue: String(stored.dropFirst(7))) ?? .auto)
         } else {
             let raw = stored.hasPrefix("claude:") ? String(stored.dropFirst(7)) : stored
             self = .claude(ClaudeModel(rawValue: raw) ?? .auto)
         }
+    }
+}
+
+// MARK: - Roles
+
+/// The Markdown a copy of an answer holds: model, role, sources, the question as a quote and the answer,
+/// with a partial marker for an interrupted or still-streaming reply. Pure logic, no UI.
+enum MarkdownReport {
+    static func make(question: String, model: String, role: String, sources: [String], answer: String, partial: Bool) -> String {
+        var md = "**\(S.mdModel):** \(model) · **\(S.mdRole):** \(role)\n"
+        if !sources.isEmpty { md += "**\(S.mdSources):** \(sources.joined(separator: ", "))\n" }
+        md += "\n> \(question.replacingOccurrences(of: "\n", with: "\n> "))\n\n---\n\n\(answer)"
+        if partial { md += "\n\n*\(S.mdPartial)*" }
+        return md
+    }
+}
+
+/// A system role: extra instructions every request made with it carries. "" adds nothing beyond Lumi's own prompt.
+struct RolePreset: Hashable, Identifiable {
+    let id: String
+    let title: String
+    let prompt: String
+}
+
+enum RolePresets {
+    static let builtIn: [RolePreset] = [
+        RolePreset(id: "default", title: S.roleDefault, prompt: ""),
+        RolePreset(id: "code-review", title: S.roleCodeReview, prompt:
+            "You are doing a code review. Point out real bugs, security issues and edge cases first, style second. " +
+            "Quote the exact line and suggest a concrete fix for every issue. If the code is fine, say so plainly."),
+        RolePreset(id: "fix-refactor", title: S.roleFixRefactor, prompt:
+            "You fix and refactor code. Give the corrected code first, as a complete snippet ready to paste, " +
+            "then one or two sentences on what you changed and why."),
+        RolePreset(id: "concise", title: S.roleConcise, prompt:
+            "Answer in at most two short sentences. No preamble, no lists; code only if the user pasted code."),
+        RolePreset(id: "translate", title: S.roleTranslate, prompt:
+            "Translate the user's text. Detect the source language; with no target language named, translate Russian " +
+            "to English and anything else to Russian. Reply with the translation only, nothing else."),
+    ]
+
+    /// The Lumi config that overrides and extends the built-in roles.
+    static var configURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Lumi/roles.json")
+    }
+
+    /// Reads the config: {"roles": [{"id", "title", "prompt"}]}. A built-in id overrides that role
+    /// (title or prompt), a new id appends it; everything the config doesn't mention stays as built in.
+    static func load() -> [RolePreset] {
+        var roles = builtIn
+        guard let data = try? Data(contentsOf: configURL),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = obj["roles"] as? [[String: Any]] else { return roles }
+        for item in items {
+            guard let id = item["id"] as? String, !id.isEmpty,
+                  let title = item["title"] as? String, !title.isEmpty else { continue }
+            let role = RolePreset(id: id, title: title, prompt: item["prompt"] as? String ?? "")
+            if let i = roles.firstIndex(where: { $0.id == id }) { roles[i] = role } else { roles.append(role) }
+        }
+        return roles
     }
 }
 
@@ -298,6 +368,37 @@ final class Settings: ObservableObject {
     @Published var showsChatGPT: Bool {
         didSet { UserDefaults.standard.set(showsChatGPT, forKey: "showsChatGPT") }
     }
+    /// The active role (a RolePresets id); a change mid-answer applies to the next request only.
+    @Published var roleID: String {
+        didSet { UserDefaults.standard.set(roleID, forKey: "role") }
+    }
+    /// Cached roles and the config's modification stamp: roles.json is reread only when it changes.
+    private var rolesCache: [RolePreset] = []
+    private var rolesStamp: Date?
+
+    /// The roles available now: built-ins plus overrides from the Lumi config.
+    var roles: [RolePreset] {
+        let path = RolePresets.configURL.path
+        let stamp = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate]) as? Date
+        if rolesCache.isEmpty || stamp != rolesStamp {
+            rolesCache = RolePresets.load()
+            rolesStamp = stamp
+            // A role that the config removed falls back to Default.
+            if !rolesCache.contains(where: { $0.id == roleID }) { roleID = RolePresets.builtIn[0].id }
+        }
+        return rolesCache
+    }
+
+    /// The role in effect for the next request.
+    var role: RolePreset {
+        roles.first { $0.id == roleID } ?? RolePresets.builtIn[0]
+    }
+
+    /// The extra instructions a request carries with this role, ready to append to Lumi's own prompt.
+    var rolePrompt: String {
+        let p = role.prompt
+        return p.isEmpty ? "" : "\n\n" + p
+    }
     /// Interface language code, "" for the system's. Strings read it through Lang.index.
     @Published var language: String {
         didSet { UserDefaults.standard.set(language, forKey: "language") }
@@ -310,6 +411,7 @@ final class Settings: ObservableObject {
         choice = Choice(stored: UserDefaults.standard.string(forKey: "model") ?? "")
         language = UserDefaults.standard.string(forKey: "language") ?? ""
         showsChatGPT = UserDefaults.standard.object(forKey: "showsChatGPT") as? Bool ?? true
+        roleID = UserDefaults.standard.string(forKey: "role") ?? RolePresets.builtIn[0].id
         let data = UserDefaults.standard.data(forKey: "connections")
         connections = data.flatMap { try? JSONDecoder().decode([Connection].self, from: $0) } ?? []
         if case let .custom(id) = choice, !connections.contains(where: { $0.id == id }) { choice = .claude(.auto) }
@@ -325,12 +427,13 @@ final class Settings: ObservableObject {
         case let .claude(m): return m.title
         case let .gemini(m): return m.title
         case .codex: return S.codexTitle
+        case .opencode: return S.opencodeTitle
         case let .custom(id): return connections.first { $0.id == id }?.name ?? "—"
         }
     }
 
     func add(_ connection: Connection, key: String) {
-        Keychain.set(key, for: connection.id)
+        guard Keychain.set(key, for: connection.id) else { NSSound.beep(); return }
         connections.append(connection)
         choice = .custom(connection.id)
     }
@@ -481,9 +584,19 @@ struct ModelPicker: View {
                 Text("\(S.codexTitle) — \(S.noteCodex)").tag(Choice.codex)
             }
             .pickerStyle(.inline)
+            Picker(S.opencodeSection, selection: $settings.choice) {
+                Text("\(S.opencodeTitle) — \(S.noteOpencode)").tag(Choice.opencode)
+            }
+            .pickerStyle(.inline)
             Picker(S.geminiSection, selection: $settings.choice) {
                 ForEach(GeminiModel.allCases) { m in
                     Text("\(m.title) — \(m.note)").tag(Choice.gemini(m))
+                }
+            }
+            .pickerStyle(.inline)
+            Picker(S.roleSection, selection: $settings.roleID) {
+                ForEach(settings.roles) { r in
+                    Text(r.title).tag(r.id)
                 }
             }
             .pickerStyle(.inline)
@@ -520,6 +633,9 @@ struct ModelPicker: View {
 final class APIRunner {
     private var task: Task<Void, Never>?
     private var history: [[String: String]] = []
+    /// Id of the live request; a replaced or cancelled task's callbacks are dropped on the main
+    /// actor before they can touch the bar or the history. Main thread only.
+    private var taskId: UInt64 = 0
 
     func reset() {
         cancel()
@@ -527,12 +643,14 @@ final class APIRunner {
     }
 
     func cancel() {
+        taskId &+= 1 // a stopped request loses its id at once, even when no new ask() follows
         task?.cancel()
         task = nil
     }
 
-    func ask(_ question: String, via c: Connection, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
+    func ask(_ question: String, via c: Connection, role: String, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
         cancel()
+        let id = taskId
         let base = c.baseURL.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: base + "/chat/completions") else {
             onDone(S.errBadUrl(c.name))
@@ -541,17 +659,15 @@ final class APIRunner {
         // The question joins the history only with its answer, so a failed try never repeats in it.
         // Lumi's own Ollama models carry their own prompt; sending ours would replace it.
         let ownModel = OllamaStatus.isOllama(c.baseURL) && c.model.lowercased().hasPrefix("lumi")
-        let system = ownModel ? [] : [["role": "system", "content": ClaudeRunner.systemPrompt]]
+        let system = ownModel ? [] : [["role": "system", "content": ClaudeRunner.systemPrompt + role]]
         let messages = system + history + [["role": "user", "content": question]]
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 120
+        // The timeout is the longest silence between bytes: an Ollama model loading into memory
+        // (num_ctx 8192 on a small Mac) can stay quiet for minutes before its first token.
+        request.timeoutInterval = OllamaStatus.isOllama(c.baseURL) ? 600 : 120
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let key = Keychain.get(c.id) ?? ""
-        if !key.isEmpty, !GigaChat.handles(url) {
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        }
         // Yandex reads the folder from "gpt://<folder>/<model>"; the OpenAI SDK sends it as the project too.
         if c.model.hasPrefix("gpt://"), let folder = c.model.dropFirst(6).split(separator: "/").first {
             request.setValue(String(folder), forHTTPHeaderField: "OpenAI-Project")
@@ -565,7 +681,13 @@ final class APIRunner {
         task = Task { [weak self] in
             var reply = ""
             do {
+                // The key is read off the main thread: a locked keychain shows a dialog that
+                // must not freeze the bar while it waits.
+                let key = Keychain.get(c.id) ?? ""
                 var request = request
+                if !key.isEmpty, !GigaChat.handles(url) {
+                    request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                }
                 if GigaChat.handles(url) {
                     request.setValue("Bearer \(try await GigaChat.token(for: c.id, key: key))", forHTTPHeaderField: "Authorization")
                 }
@@ -591,39 +713,58 @@ final class APIRunner {
                           let text = delta["content"] as? String, !text.isEmpty
                     else { continue }
                     reply += text
-                    await MainActor.run { onText(text) }
+                    await MainActor.run { [weak self] in
+                        guard self?.taskId == id else { return } // replaced or cancelled
+                        onText(text)
+                    }
                 }
                 if reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     throw StreamError(message: S.errEmpty(c.name))
                 }
                 let full = reply
                 await MainActor.run { [weak self] in
-                    self?.history.append(["role": "user", "content": question])
-                    self?.history.append(["role": "assistant", "content": full])
+                    guard let self, self.taskId == id else { return } // replaced or cancelled
+                    self.history.append(["role": "user", "content": question])
+                    self.history.append(["role": "assistant", "content": full])
                     onDone(nil)
                 }
             } catch is CancellationError {
                 return
             } catch let e as StreamError {
-                await MainActor.run { onDone(e.message) }
+                await MainActor.run { [weak self] in
+                    guard self?.taskId == id else { return }
+                    onDone(e.message)
+                }
             } catch let e as APIError {
                 // Ollama answers 404 for a model name it doesn't have; say which ones it does have.
                 if e.status == 404, OllamaStatus.isOllama(c.baseURL), let installed = await OllamaStatus.models(),
                    !installed.isEmpty, !installed.contains(c.model) {
-                    await MainActor.run { onDone(S.errOllamaModel(c.model, installed.joined(separator: ", "))) }
+                    await MainActor.run { [weak self] in
+                        guard self?.taskId == id else { return }
+                        onDone(S.errOllamaModel(c.model, installed.joined(separator: ", ")))
+                    }
                     return
                 }
-                await MainActor.run { onDone(e.message(for: c)) }
+                await MainActor.run { [weak self] in
+                    guard self?.taskId == id else { return }
+                    onDone(e.message(for: c))
+                }
             } catch {
                 if (error as? URLError)?.code == .cancelled { return }
                 if let code = (error as? URLError)?.code,
                    [.serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .serverCertificateHasBadDate,
                     .serverCertificateNotYetValid, .secureConnectionFailed].contains(code) {
-                    await MainActor.run { onDone(S.errCert(c.name)) }
+                    await MainActor.run { [weak self] in
+                        guard self?.taskId == id else { return }
+                        onDone(S.errCert(c.name))
+                    }
                     return
                 }
                 let hint = c.baseURL.contains("localhost") ? S.errLocalHint : ""
-                await MainActor.run { onDone(S.errConnect(c.name, error.localizedDescription) + hint) }
+                await MainActor.run { [weak self] in
+                    guard self?.taskId == id else { return }
+                    onDone(S.errConnect(c.name, error.localizedDescription) + hint)
+                }
             }
         }
     }
@@ -702,6 +843,12 @@ struct APIError: Error {
 final class ClaudeRunner {
     private var process: Process?
     private(set) var sessionID: String?
+    /// Monotonic id of the live request: callbacks of a stopped or replaced request are dropped.
+    /// Runners are called from the main thread only.
+    private var requestId: UInt64 = 0
+    /// Buffers and errors are touched by the readability handler (unspecified thread) and the
+    /// termination handler; the parse state lives on this serial queue so the two never interleave.
+    private let io = DispatchQueue(label: "lumi.runner.claude")
 
     static let binary: String? = {
         let candidates = [
@@ -724,12 +871,14 @@ final class ClaudeRunner {
     }
 
     func cancel() {
+        requestId &+= 1 // a stopped request loses its id at once, even when no new ask() follows
         process?.terminate()
         process = nil
     }
 
-    func ask(_ question: String, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
+    func ask(_ question: String, role: String, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
         cancel()
+        let id = requestId
         guard let binary = Self.binary else {
             onDone(S.errNoClaude)
             return
@@ -738,7 +887,7 @@ final class ClaudeRunner {
         var args = [
             "-p", question,
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            "--append-system-prompt", Self.systemPrompt,
+            "--append-system-prompt", Self.systemPrompt + role,
             "--tools", "WebSearch,WebFetch",
             "--allowedTools", "WebSearch,WebFetch",
         ]
@@ -755,63 +904,116 @@ final class ClaudeRunner {
 
         let out = Pipe()
         p.standardOutput = out
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
 
         var buffer = Data()
         var streamed = false
         var error: String?
+        var stdoutEOF = false
+        var exitStatus: Int32?
+        var exitKilled = false
+        var finalized = false
+        weak var liveP = p
         let handle = out.fileHandleForReading
+
+        // One parser for the stream, called on the io queue — by the readability handler and,
+        // for a final line without '\n', by the finalizer.
+        func parse(_ obj: [String: Any]) {
+            let type = obj["type"] as? String
+
+            if type == "system", let sid = obj["session_id"] as? String {
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.requestId == id else { return }
+                    self?.sessionID = sid
+                }
+            } else if type == "stream_event",
+                      let event = obj["event"] as? [String: Any],
+                      let delta = event["delta"] as? [String: Any],
+                      delta["type"] as? String == "text_delta",
+                      let text = delta["text"] as? String {
+                streamed = true
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.requestId == id else { return }
+                    onText(text)
+                }
+            } else if type == "assistant",
+                      let message = obj["message"] as? [String: Any],
+                      let content = message["content"] as? [[String: Any]] {
+                let text = content.compactMap { $0["text"] as? String }.joined()
+                if obj["error"] != nil {
+                    error = text
+                } else if !streamed, !text.isEmpty {
+                    DispatchQueue.main.async { [weak self] in
+                        guard self?.requestId == id else { return }
+                        onText(text)
+                    }
+                } else if streamed, !text.isEmpty {
+                    // Separates the text of successive assistant messages (around tool use).
+                    DispatchQueue.main.async { [weak self] in
+                        guard self?.requestId == id else { return }
+                        onText("\n\n")
+                    }
+                }
+            } else if type == "result", obj["is_error"] as? Bool == true, error == nil {
+                error = (obj["result"] as? String) ?? S.errClaude
+            }
+        }
+
+        // Reports the outcome once stdout is closed and the process is gone; a cancelled or
+        // replaced request fails the checks on the main actor and touches nothing.
+        func finalize() {
+            guard !finalized, stdoutEOF, exitStatus != nil else { return }
+            finalized = true
+            // The last line may lack '\n': drain the tail before judging the run.
+            if !buffer.isEmpty {
+                if let obj = try? JSONSerialization.jsonObject(with: buffer) as? [String: Any] { parse(obj) }
+                buffer.removeAll()
+            }
+            let finalError = error
+            let killed = exitKilled
+            let status = exitStatus!
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.requestId == id, self.process === liveP else { return }
+                self.process = nil
+                if killed { onDone(nil); return } // cancel is dropped by the guard above; an external kill ends the run quietly, partial text stays
+                if let e = finalError, e.localizedCaseInsensitiveContains("authenticate") || e.localizedCaseInsensitiveContains("login") {
+                    onDone(S.errNotLoggedIn)
+                } else if let e = finalError {
+                    onDone(e)
+                } else if status != 0 {
+                    onDone(S.errClaude)
+                } else {
+                    onDone(nil)
+                }
+            }
+        }
 
         handle.readabilityHandler = { [weak self] h in
             let chunk = h.availableData
-            guard !chunk.isEmpty else {
-                h.readabilityHandler = nil
-                return
-            }
-            buffer.append(chunk)
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: buffer.startIndex..<nl)
-                buffer.removeSubrange(buffer.startIndex...nl)
-                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                let type = obj["type"] as? String
-
-                if type == "system", let id = obj["session_id"] as? String {
-                    DispatchQueue.main.async { self?.sessionID = id }
-                } else if type == "stream_event",
-                          let event = obj["event"] as? [String: Any],
-                          let delta = event["delta"] as? [String: Any],
-                          delta["type"] as? String == "text_delta",
-                          let text = delta["text"] as? String {
-                    streamed = true
-                    DispatchQueue.main.async { onText(text) }
-                } else if type == "assistant",
-                          let message = obj["message"] as? [String: Any],
-                          let content = message["content"] as? [[String: Any]] {
-                    let text = content.compactMap { $0["text"] as? String }.joined()
-                    if obj["error"] != nil {
-                        error = text
-                    } else if !streamed, !text.isEmpty {
-                        DispatchQueue.main.async { onText(text) }
-                    } else if streamed, !text.isEmpty {
-                        // Separates the text of successive assistant messages (around tool use).
-                        DispatchQueue.main.async { onText("\n\n") }
-                    }
-                } else if type == "result", obj["is_error"] as? Bool == true, error == nil {
-                    error = (obj["result"] as? String) ?? S.errClaude
+            let eof = chunk.isEmpty
+            if eof { h.readabilityHandler = nil }
+            self?.io.async { [weak self] in
+                if eof {
+                    stdoutEOF = true
+                    finalize()
+                    return
+                }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = buffer.subdata(in: buffer.startIndex..<nl)
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                    parse(obj)
                 }
             }
         }
 
         p.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async {
-                if self?.process === proc { self?.process = nil }
-                if proc.terminationReason == .uncaughtSignal { return }
-                if let e = error, e.localizedCaseInsensitiveContains("authenticate") || e.localizedCaseInsensitiveContains("login") {
-                    onDone(S.errNotLoggedIn)
-                } else {
-                    onDone(error)
-                }
+            self?.io.async { [weak self] in
+                exitKilled = proc.terminationReason == .uncaughtSignal
+                exitStatus = proc.terminationStatus
+                finalize()
             }
         }
 
@@ -819,6 +1021,7 @@ final class ClaudeRunner {
             try p.run()
             process = p
         } catch {
+            handle.readabilityHandler = nil
             onDone(S.errStart(error.localizedDescription))
         }
     }
@@ -831,6 +1034,10 @@ final class ClaudeRunner {
 final class GeminiRunner {
     private var process: Process?
     private var history: [(question: String, answer: String)] = []
+    /// Late callbacks of a stopped or replaced request are dropped; main thread only.
+    private var requestId: UInt64 = 0
+    /// Serial queue for the stream parse state (readability vs termination handlers).
+    private let io = DispatchQueue(label: "lumi.runner.gemini")
 
     static var binary: String? {
         let home = NSHomeDirectory()
@@ -856,12 +1063,14 @@ final class GeminiRunner {
     }
 
     func cancel() {
+        requestId &+= 1 // a stopped request loses its id at once, even when no new ask() follows
         process?.terminate()
         process = nil
     }
 
-    func ask(_ question: String, model: GeminiModel, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
+    func ask(_ question: String, role: String, model: GeminiModel, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
         cancel()
+        let id = requestId
         guard let binary = Self.binary else {
             onDone(S.errNoGemini)
             return
@@ -874,7 +1083,7 @@ final class GeminiRunner {
         }
         input += history.isEmpty ? question : "User: \(question)"
 
-        var args = ["-p", ClaudeRunner.systemPrompt, "--output-format", "stream-json", "--approval-mode", "plan"]
+        var args = ["-p", ClaudeRunner.systemPrompt + role, "--output-format", "stream-json", "--approval-mode", "plan"]
         if model != .auto { args += ["--model", model.rawValue] }
 
         let p = Process()
@@ -889,64 +1098,135 @@ final class GeminiRunner {
         let out = Pipe()
         let inPipe = Pipe()
         p.standardOutput = out
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         p.standardInput = inPipe
 
         var buffer = Data()
         var reply = ""
         var error: String?
-        out.fileHandleForReading.readabilityHandler = { h in
-            let chunk = h.availableData
-            guard !chunk.isEmpty else {
-                h.readabilityHandler = nil
-                return
-            }
-            buffer.append(chunk)
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: buffer.startIndex..<nl)
-                buffer.removeSubrange(buffer.startIndex...nl)
-                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                switch obj["type"] as? String {
-                case "message" where obj["role"] as? String == "assistant":
-                    if let text = obj["content"] as? String, !text.isEmpty {
-                        reply += text
-                        DispatchQueue.main.async { onText(text) }
+        var stdoutEOF = false
+        var stdinDone = false
+        var stdinError: String?
+        var exitStatus: Int32?
+        var exitKilled = false
+        var finalized = false
+        weak var liveP = p
+
+        // One parser for the stream, called on the io queue — by the readability handler and,
+        // for a final line without '\n', by the finalizer.
+        func parse(_ obj: [String: Any]) {
+            switch obj["type"] as? String {
+            case "message" where obj["role"] as? String == "assistant":
+                if let text = obj["content"] as? String, !text.isEmpty {
+                    reply += text
+                    DispatchQueue.main.async { [weak self] in
+                        guard self?.requestId == id else { return }
+                        onText(text)
                     }
-                case "error" where obj["severity"] as? String == "error":
-                    error = obj["message"] as? String
-                case "result" where obj["status"] as? String == "error":
-                    error = ((obj["error"] as? [String: Any])?["message"] as? String) ?? error ?? S.errGemini("")
-                default:
-                    break
+                }
+            case "error" where obj["severity"] as? String == "error":
+                error = obj["message"] as? String
+            case "result" where obj["status"] as? String == "error":
+                error = ((obj["error"] as? [String: Any])?["message"] as? String) ?? error ?? S.errGemini("")
+            default:
+                break
+            }
+        }
+
+        // Reports the outcome once stdout is closed, the question was written to stdin and the
+        // process is gone; a cancelled or replaced request fails the checks on the main actor
+        // and touches nothing.
+        func finalize() {
+            guard !finalized, stdoutEOF, stdinDone, exitStatus != nil else { return }
+            finalized = true
+            // The last line may lack '\n': drain the tail before judging the run.
+            if !buffer.isEmpty {
+                if let obj = try? JSONSerialization.jsonObject(with: buffer) as? [String: Any] { parse(obj) }
+                buffer.removeAll()
+            }
+            let finalError = error
+            let finalReply = reply
+            let finalStdinError = stdinError
+            let killed = exitKilled
+            let status = exitStatus!
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.requestId == id, self.process === liveP else { return }
+                self.process = nil
+                if killed { onDone(nil); return } // cancel is dropped by the guard above; an external kill ends the run quietly, nothing in the history
+                if let e = finalStdinError, finalReply.isEmpty {
+                    // The question never reached the CLI.
+                    onDone(S.errGemini(e))
+                    return
+                }
+                let text = finalError ?? ""
+                if ["auth", "login", "credential", "sign in"].contains(where: { text.localizedCaseInsensitiveContains($0) }) {
+                    onDone(S.errGeminiLogin)
+                } else if let e = finalError {
+                    onDone(S.errGemini(e))
+                } else if finalReply.isEmpty {
+                    // An empty answer is never written to the history.
+                    onDone(S.errGemini(status != 0 ? "exit \(status)" : "no answer"))
+                } else {
+                    self.history.append((question, finalReply))
+                    onDone(nil)
+                }
+            }
+        }
+
+        out.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let chunk = h.availableData
+            let eof = chunk.isEmpty
+            if eof { h.readabilityHandler = nil }
+            self?.io.async { [weak self] in
+                if eof {
+                    stdoutEOF = true
+                    finalize()
+                    return
+                }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = buffer.subdata(in: buffer.startIndex..<nl)
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                    parse(obj)
                 }
             }
         }
 
         p.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async {
-                guard self?.process === proc else { return } // cancelled or replaced
-                self?.process = nil
-                let text = error ?? ""
-                if ["auth", "login", "credential", "sign in"].contains(where: { text.localizedCaseInsensitiveContains($0) }) {
-                    onDone(S.errGeminiLogin)
-                } else if let e = error {
-                    onDone(S.errGemini(e))
-                } else if proc.terminationStatus != 0 && reply.isEmpty {
-                    onDone(S.errGemini("exit \(proc.terminationStatus)"))
-                } else {
-                    self?.history.append((question, reply))
-                    onDone(nil)
-                }
+            self?.io.async { [weak self] in
+                exitKilled = proc.terminationReason == .uncaughtSignal
+                exitStatus = proc.terminationStatus
+                finalize()
             }
         }
 
         do {
             try p.run()
             process = p
-            inPipe.fileHandleForWriting.write(Data(input.utf8))
-            try? inPipe.fileHandleForWriting.close()
         } catch {
+            out.fileHandleForReading.readabilityHandler = nil
             onDone(S.errGemini(error.localizedDescription))
+            return
+        }
+        // Write on a background queue with a guaranteed close: a dead or cancelled CLI must not
+        // block the main thread (EPIPE). The outcome lands in the io state, not in onDone —
+        // finalize() is the single place that reports.
+        let inputData = Data(input.utf8)
+        DispatchQueue.global().async { [weak self] in
+            let writer = inPipe.fileHandleForWriting
+            var writeError: String?
+            defer { try? writer.close() }
+            do {
+                try writer.write(contentsOf: inputData)
+            } catch {
+                writeError = error.localizedDescription
+            }
+            self?.io.async { [weak self] in
+                stdinError = writeError
+                stdinDone = true
+                finalize()
+            }
         }
     }
 }
@@ -958,6 +1238,10 @@ final class GeminiRunner {
 final class CodexRunner {
     private var process: Process?
     private var history: [(question: String, answer: String)] = []
+    /// Late callbacks of a stopped or replaced request are dropped; main thread only.
+    private var requestId: UInt64 = 0
+    /// Serial queue for the stream parse state (readability vs termination handlers).
+    private let io = DispatchQueue(label: "lumi.runner.codex")
 
     static var binary: String? {
         let home = NSHomeDirectory()
@@ -982,18 +1266,20 @@ final class CodexRunner {
     }
 
     func cancel() {
+        requestId &+= 1 // a stopped request loses its id at once, even when no new ask() follows
         process?.terminate()
         process = nil
     }
 
-    func ask(_ question: String, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
+    func ask(_ question: String, role: String, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
         cancel()
+        let id = requestId
         guard let binary = Self.binary else {
             onDone(S.errNoCodex)
             return
         }
 
-        var input = ClaudeRunner.systemPrompt + " Do not run commands or read files; just answer.\n\n"
+        var input = ClaudeRunner.systemPrompt + role + " Do not run commands or read files; just answer.\n\n"
         for turn in history {
             input += "User: \(turn.question)\n\nAssistant: \(turn.answer)\n\n"
         }
@@ -1011,66 +1297,316 @@ final class CodexRunner {
         let out = Pipe()
         let inPipe = Pipe()
         p.standardOutput = out
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         p.standardInput = inPipe
 
         var buffer = Data()
         var reply = ""
         var error: String?
-        out.fileHandleForReading.readabilityHandler = { h in
-            let chunk = h.availableData
-            guard !chunk.isEmpty else {
-                h.readabilityHandler = nil
-                return
-            }
-            buffer.append(chunk)
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: buffer.startIndex..<nl)
-                buffer.removeSubrange(buffer.startIndex...nl)
-                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                switch obj["type"] as? String {
-                case "item.completed":
-                    let item = obj["item"] as? [String: Any]
-                    if item?["type"] as? String == "agent_message", let text = item?["text"] as? String, !text.isEmpty {
-                        let piece = reply.isEmpty ? text : "\n\n" + text
-                        reply += piece
-                        DispatchQueue.main.async { onText(piece) }
+        var stdoutEOF = false
+        var stdinDone = false
+        var stdinError: String?
+        var exitStatus: Int32?
+        var exitKilled = false
+        var finalized = false
+        weak var liveP = p
+
+        // One parser for the stream, called on the io queue — by the readability handler and,
+        // for a final line without '\n', by the finalizer.
+        func parse(_ obj: [String: Any]) {
+            switch obj["type"] as? String {
+            case "item.completed":
+                let item = obj["item"] as? [String: Any]
+                if item?["type"] as? String == "agent_message", let text = item?["text"] as? String, !text.isEmpty {
+                    let piece = reply.isEmpty ? text : "\n\n" + text
+                    reply += piece
+                    DispatchQueue.main.async { [weak self] in
+                        guard self?.requestId == id else { return }
+                        onText(piece)
                     }
-                case "turn.failed":
-                    error = ((obj["error"] as? [String: Any])?["message"] as? String) ?? error
-                case "error":
-                    error = (obj["message"] as? String) ?? error
-                default:
-                    break
+                }
+            case "turn.failed":
+                error = ((obj["error"] as? [String: Any])?["message"] as? String) ?? error
+            case "error":
+                error = (obj["message"] as? String) ?? error
+            default:
+                break
+            }
+        }
+
+        // Reports the outcome once stdout is closed, the question was written to stdin and the
+        // process is gone; a cancelled or replaced request fails the checks on the main actor
+        // and touches nothing.
+        func finalize() {
+            guard !finalized, stdoutEOF, stdinDone, exitStatus != nil else { return }
+            finalized = true
+            // The last line may lack '\n': drain the tail before judging the run.
+            if !buffer.isEmpty {
+                if let obj = try? JSONSerialization.jsonObject(with: buffer) as? [String: Any] { parse(obj) }
+                buffer.removeAll()
+            }
+            let finalError = error
+            let finalReply = reply
+            let finalStdinError = stdinError
+            let killed = exitKilled
+            let status = exitStatus!
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.requestId == id, self.process === liveP else { return }
+                self.process = nil
+                if killed { onDone(nil); return } // cancel is dropped by the guard above; an external kill ends the run quietly, nothing in the history
+                if let e = finalStdinError, finalReply.isEmpty {
+                    // The question never reached the CLI.
+                    onDone(S.errCodex(e))
+                    return
+                }
+                let text = finalError ?? ""
+                if ["login", "logged in", "auth", "401", "unauthorized"].contains(where: { text.localizedCaseInsensitiveContains($0) }) {
+                    onDone(S.errCodexLogin)
+                } else if let e = finalError {
+                    onDone(S.errCodex(e))
+                } else if finalReply.isEmpty {
+                    // An empty answer is never written to the history.
+                    onDone(S.errCodex(status != 0 ? "exit \(status)" : "no answer"))
+                } else {
+                    self.history.append((question, finalReply))
+                    onDone(nil)
+                }
+            }
+        }
+
+        out.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let chunk = h.availableData
+            let eof = chunk.isEmpty
+            if eof { h.readabilityHandler = nil }
+            self?.io.async { [weak self] in
+                if eof {
+                    stdoutEOF = true
+                    finalize()
+                    return
+                }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = buffer.subdata(in: buffer.startIndex..<nl)
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                    parse(obj)
                 }
             }
         }
 
         p.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async {
-                guard self?.process === proc else { return } // cancelled or replaced
-                self?.process = nil
-                let text = error ?? ""
-                if ["login", "logged in", "auth", "401", "unauthorized"].contains(where: { text.localizedCaseInsensitiveContains($0) }) {
-                    onDone(S.errCodexLogin)
-                } else if let e = error, reply.isEmpty {
-                    onDone(S.errCodex(e))
-                } else if proc.terminationStatus != 0 && reply.isEmpty {
-                    onDone(S.errCodex("exit \(proc.terminationStatus)"))
-                } else {
-                    self?.history.append((question, reply))
-                    onDone(nil)
-                }
+            self?.io.async { [weak self] in
+                exitKilled = proc.terminationReason == .uncaughtSignal
+                exitStatus = proc.terminationStatus
+                finalize()
             }
         }
 
         do {
             try p.run()
             process = p
-            inPipe.fileHandleForWriting.write(Data(input.utf8))
-            try? inPipe.fileHandleForWriting.close()
         } catch {
+            out.fileHandleForReading.readabilityHandler = nil
             onDone(S.errCodex(error.localizedDescription))
+            return
+        }
+        // Write on a background queue with a guaranteed close: a dead or cancelled CLI must not
+        // block the main thread (EPIPE), and the pipe must not leak across frequent restarts.
+        // The outcome lands in the io state, not in onDone — finalize() is the single place that reports.
+        let inputData = Data(input.utf8)
+        DispatchQueue.global().async { [weak self] in
+            let writer = inPipe.fileHandleForWriting
+            var writeError: String?
+            defer { try? writer.close() }
+            do {
+                try writer.write(contentsOf: inputData)
+            } catch {
+                writeError = error.localizedDescription
+            }
+            self?.io.async { [weak self] in
+                stdinError = writeError
+                stdinDone = true
+                finalize()
+            }
+        }
+    }
+}
+
+// MARK: - OpenCode
+
+/// Runs OpenCode CLI (`opencode run --format json`) on the person's own provider login and streams the reply.
+/// Text arrives whole per part (not as deltas); follow-ups continue the run's session with -s, so no history is kept here.
+final class OpenCodeRunner {
+    private var process: Process?
+    private(set) var sessionID: String?
+    /// Late callbacks of a stopped or replaced request are dropped; main thread only.
+    private var requestId: UInt64 = 0
+    /// Serial queue for the stream parse state (readability vs termination handlers).
+    private let io = DispatchQueue(label: "lumi.runner.opencode")
+
+    static let binary: String? = {
+        let candidates = [
+            "/opt/homebrew/bin/opencode",
+            "/usr/local/bin/opencode",
+            NSHomeDirectory() + "/.opencode/bin/opencode",
+            NSHomeDirectory() + "/.local/bin/opencode",
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }()
+
+    /// An empty folder to run in, so OpenCode never reads or indexes the home folder.
+    private static let workFolder: URL = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Lumi/opencode", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    func reset() {
+        cancel()
+        sessionID = nil
+    }
+
+    func cancel() {
+        requestId &+= 1 // a stopped request loses its id at once, even when no new ask() follows
+        process?.terminate()
+        process = nil
+    }
+
+    func ask(_ question: String, role: String, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
+        cancel()
+        let id = requestId
+        guard let binary = Self.binary else {
+            onDone(S.errNoOpencode)
+            return
+        }
+
+        var args = [
+            "run", "--format", "json",
+            ClaudeRunner.systemPrompt + role + " Do not run commands or read files; just answer. " + question,
+        ]
+        if let sid = sessionID { args += ["-s", sid] }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: binary)
+        p.arguments = args
+        p.currentDirectoryURL = Self.workFolder
+        var env = ProcessInfo.processInfo.environment
+        let nodeDir = (binary as NSString).deletingLastPathComponent
+        env["PATH"] = "\(nodeDir):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        p.environment = env
+
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+
+        var buffer = Data()
+        var reply = ""
+        var error: String?
+        var stdoutEOF = false
+        var exitStatus: Int32?
+        var exitKilled = false
+        var finalized = false
+        weak var liveP = p
+        let handle = out.fileHandleForReading
+
+        // One parser for the stream, called on the io queue — by the readability handler and,
+        // for a final line without '\n', by the finalizer.
+        func parse(_ obj: [String: Any]) {
+            let type = obj["type"] as? String
+            // Every event carries the session of this run; the last one wins for follow-ups.
+            if let sid = obj["sessionID"] as? String {
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.requestId == id else { return }
+                    self?.sessionID = sid
+                }
+            }
+            if type == "text",
+               let part = obj["part"] as? [String: Any],
+               let text = part["text"] as? String, !text.isEmpty {
+                // Separates the text of successive parts (around tool use).
+                let piece = reply.isEmpty ? text : "\n\n" + text
+                reply += piece
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.requestId == id else { return }
+                    onText(piece)
+                }
+            } else if type == "error", let err = obj["error"] as? [String: Any] {
+                let message = (err["data"] as? [String: Any])?["message"] as? String
+                    ?? (err["name"] as? String) ?? "unknown error"
+                error = message
+            }
+        }
+
+        // Reports the outcome once stdout is closed and the process is gone; a cancelled or
+        // replaced request fails the checks on the main actor and touches nothing.
+        func finalize() {
+            guard !finalized, stdoutEOF, exitStatus != nil else { return }
+            finalized = true
+            // The last line may lack '\n': drain the tail before judging the run.
+            if !buffer.isEmpty {
+                if let obj = try? JSONSerialization.jsonObject(with: buffer) as? [String: Any] { parse(obj) }
+                buffer.removeAll()
+            }
+            let finalError = error
+            let finalReply = reply
+            let killed = exitKilled
+            let status = exitStatus!
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.requestId == id, self.process === liveP else { return }
+                self.process = nil
+                if killed { onDone(nil); return } // cancel is dropped by the guard above; an external kill ends the run quietly, partial text stays
+                let text = finalError ?? ""
+                if ["auth", "login", "credential", "provider", "api key"].contains(where: { text.localizedCaseInsensitiveContains($0) }) {
+                    onDone(S.errOpencodeLogin)
+                } else if let e = finalError {
+                    onDone(S.errOpencode(e))
+                } else if finalReply.isEmpty {
+                    // An empty answer is never written anywhere.
+                    onDone(S.errOpencode(status != 0 ? "exit \(status)" : "no answer"))
+                } else if status != 0 {
+                    onDone(S.errOpencode("exit \(status)")) // crashed after a partial answer: no truncated reply kept
+                } else {
+                    onDone(nil)
+                }
+            }
+        }
+
+        handle.readabilityHandler = { [weak self] h in
+            let chunk = h.availableData
+            let eof = chunk.isEmpty
+            if eof { h.readabilityHandler = nil }
+            self?.io.async { [weak self] in
+                if eof {
+                    stdoutEOF = true
+                    finalize()
+                    return
+                }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = buffer.subdata(in: buffer.startIndex..<nl)
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                    parse(obj)
+                }
+            }
+        }
+
+        p.terminationHandler = { [weak self] proc in
+            self?.io.async { [weak self] in
+                exitKilled = proc.terminationReason == .uncaughtSignal
+                exitStatus = proc.terminationStatus
+                finalize()
+            }
+        }
+
+        do {
+            try p.run()
+            process = p
+        } catch {
+            handle.readabilityHandler = nil
+            onDone(S.errOpencode(error.localizedDescription))
         }
     }
 }
@@ -1116,12 +1652,27 @@ final class LauncherModel: ObservableObject {
     @Published var isAnswering = false
     @Published var answerError: String?
     @Published var isFollowUp = false
+    /// The answer was interrupted (Esc or still streaming): a Markdown copy marks it partial.
+    @Published var wasStopped = false
+    /// True for a moment after a copy, for the confirmation in the footer.
+    @Published var copied = false
+    private var copiedReset: DispatchWorkItem?
+
+    /// Shows the "Copied" confirmation, then takes it back.
+    func flashCopied() {
+        copiedReset?.cancel()
+        copied = true
+        let reset = DispatchWorkItem { [weak self] in self?.copied = false }
+        copiedReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: reset)
+    }
 
     let search = FileSearch()
     let claude = ClaudeRunner()
     let api = APIRunner()
     let gemini = GeminiRunner()
     let codex = CodexRunner()
+    let opencode = OpenCodeRunner()
     var hide: () -> Void = {}
 
     init() {
@@ -1148,6 +1699,7 @@ final class LauncherModel: ObservableObject {
         api.reset()
         gemini.reset()
         codex.reset()
+        opencode.reset()
         ask(asked)
     }
 
@@ -1218,36 +1770,48 @@ final class LauncherModel: ObservableObject {
         answerError = nil
         isAnswering = true
         isFollowUp = false
+        wasStopped = false
+        copied = false
         query = ""
         let onText: (String) -> Void = { [weak self] chunk in
-            self?.answer = (self?.answer ?? "") + chunk
+            guard let self, self.isAnswering else { return } // a late chunk from a stopped request
+            self.answer = (self.answer ?? "") + chunk
         }
         let onDone: (String?) -> Void = { [weak self] error in
-            self?.isAnswering = false
-            self?.answerError = error
+            guard let self, self.isAnswering else { return }
+            self.isAnswering = false
+            self.answerError = error
         }
+        // The role snapshot at ask time: a role switched mid-answer applies to the next request only.
+        let role = Settings.shared.rolePrompt
         claude.cancel()
         api.cancel()
         gemini.cancel()
         codex.cancel()
+        opencode.cancel()
         if let connection = Settings.shared.connection {
-            api.ask(text, via: connection, onText: onText, onDone: onDone)
+            api.ask(text, via: connection, role: role, onText: onText, onDone: onDone)
         } else if case let .gemini(model) = Settings.shared.choice {
-            gemini.ask(text, model: model, onText: onText, onDone: onDone)
+            gemini.ask(text, role: role, model: model, onText: onText, onDone: onDone)
         } else if Settings.shared.choice == .codex {
-            codex.ask(text, onText: onText, onDone: onDone)
+            codex.ask(text, role: role, onText: onText, onDone: onDone)
+        } else if Settings.shared.choice == .opencode {
+            opencode.ask(text, role: role, onText: onText, onDone: onDone)
         } else {
-            claude.ask(text, onText: onText, onDone: onDone)
+            claude.ask(text, role: role, onText: onText, onDone: onDone)
         }
     }
 
     /// Esc: stop an answer, leave the answer view, or hide the panel.
     func escape() {
         if isAnswering {
+            // The visible partial text stays; a later copy marks it as partial.
+            wasStopped = answer != nil && !answer!.isEmpty
             claude.cancel()
             api.cancel()
             gemini.cancel()
             codex.cancel()
+            opencode.cancel()
             isAnswering = false
         } else if answer != nil {
             answer = nil
@@ -1256,6 +1820,7 @@ final class LauncherModel: ObservableObject {
             api.reset()
             gemini.reset()
             codex.reset()
+            opencode.reset()
             query = ""
         } else if !query.isEmpty {
             query = ""
@@ -1270,16 +1835,37 @@ final class LauncherModel: ObservableObject {
         guard let a = answer, !a.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(a, forType: .string)
+        flashCopied()
+    }
+
+    /// Copies the whole exchange as a Markdown report: question, model, role, sources and the answer,
+    /// with a partial marker when it was interrupted or is still streaming.
+    func copyMarkdown() {
+        guard let a = answer, !a.isEmpty else { return }
+        let md = MarkdownReport.make(
+            question: asked,
+            model: Settings.shared.title(of: Settings.shared.choice),
+            role: Settings.shared.role.title,
+            sources: [],
+            answer: a,
+            partial: isAnswering || wasStopped
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        flashCopied()
     }
 
     func resetIfStale() {
         answer = nil
         answerError = nil
         isAnswering = false
+        wasStopped = false
+        copied = false
         claude.reset()
         api.reset()
         gemini.reset()
         codex.reset()
+        opencode.reset()
         query = ""
         hits = []
         actions = []
@@ -1455,12 +2041,27 @@ struct AnswerView: View {
         }
         HStack {
             Text(model.isAnswering ? S.hintStop : S.hintDone("⌘C"))
+            if model.answer != nil, !model.answer!.isEmpty {
+                Spacer()
+                if model.copied {
+                    Text("✓ " + S.copied)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.lumi)
+                        .transition(.opacity)
+                }
+                Button(S.copyMarkdown) { model.copyMarkdown() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.lumi)
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+            }
             Spacer()
         }
         .font(.system(size: 11))
         .foregroundStyle(.tertiary)
         .padding(.horizontal, 18)
         .padding(.bottom, 10)
+        .animation(.easeOut(duration: 0.2), value: model.copied)
     }
 
     private func markdown(_ s: String) -> AttributedString {
@@ -1635,7 +2236,11 @@ final class LauncherPanel: NSPanel {
             return false
         case kVK_ANSI_C where cmd && model.answer != nil && model.query.isEmpty:
             if let editor = firstResponder as? NSTextView, editor.selectedRange().length > 0 { return false }
-            model.copyAnswer()
+            if event.modifierFlags.contains(.shift) {
+                model.copyMarkdown()
+            } else {
+                model.copyAnswer()
+            }
             return true
         default:
             return false
@@ -1741,34 +2346,45 @@ final class WelcomeModel: ObservableObject {
 
     /// Asks `claude auth status`, which answers from the local credentials without a model call.
     func checkAuth() {
+        guard !_checking else { return } // one flight: the window fires this on every activation
         guard let binary = ClaudeRunner.binary else {
             auth = .missing
             return
         }
+        _checking = true
         auth = .checking
-        DispatchQueue.global().async {
+        DispatchQueue.global().async { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: binary)
             p.arguments = ["auth", "status"]
             let out = Pipe()
             p.standardOutput = out
-            p.standardError = Pipe()
+            p.standardError = FileHandle.nullDevice
             var isSignedIn = false
             if (try? p.run()) != nil {
                 let data = out.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
+                // A CLI that never exits must not park this thread and the status forever.
+                for _ in 0..<150 where p.isRunning { usleep(100_000) }
+                if p.isRunning { p.terminate() }
                 let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                 isSignedIn = json?["loggedIn"] as? Bool ?? false
             }
-            DispatchQueue.main.async { self.auth = isSignedIn ? .signedIn : .signedOut }
+            DispatchQueue.main.async { [weak self] in
+                self?._checking = false
+                self?.auth = isSignedIn ? .signedIn : .signedOut
+            }
         }
     }
+
+    private var _checking = false
 
     /// Opens Terminal on `claude auth login` through a throwaway .command file (no Automation permission needed).
     func signIn() {
         guard let binary = ClaudeRunner.binary else { return }
+        // Single quotes in the path (a home like /Users/O'Brien) must not break the script.
+        let quoted = binary.replacingOccurrences(of: "'", with: "'\\''")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("claudelight-login.command")
-        let script = "#!/bin/zsh\n'\(binary)' auth login\necho\necho '\(S.loginDone.replacingOccurrences(of: "'", with: ""))'\n"
+        let script = "#!/bin/zsh\n'\(quoted)' auth login\necho\necho '\(S.loginDone.replacingOccurrences(of: "'", with: ""))'\n"
         try? script.write(to: url, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         NSWorkspace.shared.open(url)
@@ -2009,15 +2625,20 @@ final class ConnectionForm: ObservableObject {
             do {
                 if needsOllama {
                     try await OllamaSetup.install { [weak self] in self?.lumiInstall = $0 }
+                    guard !Task.isCancelled else { return } // a restarted install owns the form now
                     ollama = .ready(await OllamaStatus.models() ?? [])
                     lumiInstall = .downloading(0)
                 }
                 try await OllamaStatus.pull(recipe.base) { [weak self] in self?.lumiInstall = .downloading($0) }
+                try Task.checkCancellation()
                 lumiInstall = .building
                 try await OllamaStatus.create(recipe)
+                try Task.checkCancellation()
                 lumiInstall = .idle
                 model = recipe.name
                 checkOllama()
+            } catch is CancellationError {
+                // A restarted or reset install left this one behind on purpose.
             } catch {
                 lumiInstall = .failed(error.localizedDescription)
             }
@@ -2405,9 +3026,18 @@ struct KeyCap: View {
 
 // MARK: - App
 
+private var debugLogTrimmedAt = Date.distantPast
+
 /// Appends a line to ~/Library/Logs/Lumi.log.
 func debugLog(_ line: String) {
     let url = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Logs/Lumi.log")
+    // The log grows on every open/close of the panel; once a day it's cut back instead of growing forever.
+    let now = Date()
+    if now.timeIntervalSince(debugLogTrimmedAt) > 24 * 3600 {
+        debugLogTrimmedAt = now
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        if size > 1_000_000 { try? FileManager.default.removeItem(at: url) }
+    }
     let data = Data("\(Date()) \(line)\n".utf8)
     if let h = try? FileHandle(forWritingTo: url) {
         h.seekToEndOfFile()
@@ -2498,7 +3128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         Self.retireClaudeLight()
-        Task.detached { await OllamaStatus.refreshOwnModels() }
+        Task.detached { await OllamaStatus.refreshOwnModels() } // its first call is OllamaStatus.models():
+        // it wakes a cold Ollama while the bar opens, so the first chat doesn't eat the 120 s timeout
         buildMainMenu()
         buildPanel()
         buildMenu()
@@ -2550,9 +3181,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window.contentViewController = host
             window.center()
             welcomeWindow = window
+            // A closed window must not leave the key recorder behind, swallowing keyDowns app-wide.
+            NotificationCenter.default.addObserver(self, selector: #selector(welcomeResigned),
+                name: NSWindow.didResignKeyNotification, object: window)
         }
         NSApp.activate(ignoringOtherApps: true)
         welcomeWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func welcomeResigned() {
+        if welcome.isRecordingHotkey { welcome.resetHotkeyRecording() }
     }
 
     /// Rebuilds the model submenu each time it opens: Claude models, then connections, ticking the current one.
@@ -2571,10 +3209,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add("\(S.codexTitle) — \(S.noteCodex)", .codex)
         menu.addItem(.separator())
+        add("\(S.opencodeTitle) — \(S.noteOpencode)", .opencode)
+        menu.addItem(.separator())
         for m in GeminiModel.allCases { add("\(m.title) — \(m.note)", .gemini(m)) }
         if !settings.connections.isEmpty {
             menu.addItem(.separator())
             for c in settings.connections { add("\(c.name) — \(c.model)", .custom(c.id)) }
+        }
+        menu.addItem(.separator())
+        let roleHeader = NSMenuItem(title: S.roleSection, action: nil, keyEquivalent: "")
+        menu.addItem(roleHeader)
+        for r in settings.roles {
+            let item = NSMenuItem(title: r.title, action: #selector(pickRole(_:)), keyEquivalent: "")
+            item.representedObject = r.id
+            item.target = self
+            item.state = settings.roleID == r.id ? .on : .off
+            menu.addItem(item)
         }
         menu.addItem(.separator())
         let item = NSMenuItem(title: S.connectModel, action: #selector(addConnection), keyEquivalent: "")
@@ -2746,6 +3396,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func pickModel(_ item: NSMenuItem) {
         Settings.shared.choice = Choice(stored: item.representedObject as? String ?? "")
+    }
+
+    @objc private func pickRole(_ item: NSMenuItem) {
+        Settings.shared.roleID = item.representedObject as? String ?? RolePresets.builtIn[0].id
     }
 
     @objc private func addConnection() {

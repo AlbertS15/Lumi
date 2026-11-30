@@ -40,6 +40,18 @@ private let table: [String: [String]] = [
     "key_space": ["Space", "Пробел", "Leertaste", "Espacio", "Espace"],
     "hotkey_manual": ["To open Lumi with a key, add a keyboard shortcut in the system settings with this command:", "Чтобы открывать Lumi клавишей, добавьте сочетание клавиш в настройках системы с этой командой:", "Um Lumi per Taste zu öffnen, lege in den Systemeinstellungen ein Tastenkürzel mit diesem Befehl an:", "Para abrir Lumi con una tecla, añade un atajo de teclado en los ajustes del sistema con este comando:", "Pour ouvrir Lumi avec une touche, ajoutez un raccourci clavier dans les paramètres du système avec cette commande :"],
     "copy": ["Copy", "Копировать", "Kopieren", "Copiar", "Copier"],
+    "copy_markdown": ["Copy as Markdown", "Копировать в Markdown", "Als Markdown kopieren", "Copiar en Markdown", "Copier en Markdown"],
+    "copied": ["Copied", "Скопировано", "Kopiert", "Copiado", "Copié"],
+    "md_partial": ["partial answer", "частичный ответ", "unvollständige Antwort", "respuesta parcial", "réponse partielle"],
+    "md_model": ["Model", "Модель", "Modell", "Modelo", "Modèle"],
+    "md_role": ["Role", "Роль", "Rolle", "Rol", "Rôle"],
+    "md_sources": ["Sources", "Источники", "Quellen", "Fuentes", "Sources"],
+    "role_section": ["Role", "Роль", "Rolle", "Rol", "Rôle"],
+    "role_default": ["Default", "Обычная", "Standard", "Predeterminado", "Par défaut"],
+    "role_code_review": ["Code Review", "Ревью кода", "Code-Review", "Revisión de código", "Revue de code"],
+    "role_fix_refactor": ["Fix & Refactor", "Исправить и отрефакторить", "Korrigieren & Refactoren", "Arreglar y refactorizar", "Corriger et refactorer"],
+    "role_concise": ["Concise", "Кратко", "Knapp", "Conciso", "Concis"],
+    "role_translate": ["Translate", "Перевод", "Übersetzen", "Traducir", "Traduire"],
     "auth_checking": ["Checking Claude…", "Проверяю Claude…", "Claude wird geprüft…", "Comprobando Claude…", "Vérification de Claude…"],
     "auth_ok": ["Claude connected", "Claude подключён", "Claude verbunden", "Claude conectado", "Claude connecté"],
     "auth_signed_out": ["Claude: sign-in needed", "Claude: нужен вход", "Claude: Anmeldung nötig", "Claude: inicia sesión", "Claude : connexion requise"],
@@ -114,6 +126,12 @@ private let table: [String: [String]] = [
     "err_no_codex": ["Codex CLI not found. Install it: `brew install codex` (or `npm install -g @openai/codex`), then run `codex login` and sign in with ChatGPT.", "Codex не найден. Установите его: `brew install codex` (или `npm install -g @openai/codex`), затем выполните `codex login` и войдите через ChatGPT.", "Codex CLI nicht gefunden. Installieren: `brew install codex` (oder `npm install -g @openai/codex`), dann `codex login` ausführen und mit ChatGPT anmelden.", "No se encontró Codex CLI. Instálalo: `brew install codex` (o `npm install -g @openai/codex`), luego ejecuta `codex login` e inicia sesión con ChatGPT.", "Codex CLI introuvable. Installez-le : `brew install codex` (ou `npm install -g @openai/codex`), puis lancez `codex login` et connectez-vous avec ChatGPT."],
     "err_codex_login": ["Codex is not signed in. Run `codex login` in a terminal and sign in with ChatGPT (Plus or higher).", "Codex не вошёл в аккаунт. Выполните `codex login` в терминале и войдите через ChatGPT (тариф Plus или выше).", "Codex ist nicht angemeldet. Führen Sie `codex login` im Terminal aus und melden Sie sich mit ChatGPT an (Plus oder höher).", "Codex no ha iniciado sesión. Ejecuta `codex login` en la terminal e inicia sesión con ChatGPT (Plus o superior).", "Codex n'est pas connecté. Lancez `codex login` dans un terminal et connectez-vous avec ChatGPT (Plus ou plus)."],
     "err_codex": ["Codex returned an error: {0}", "Codex вернул ошибку: {0}", "Codex meldete einen Fehler: {0}", "Codex devolvió un error: {0}", "Codex a renvoyé une erreur : {0}"],
+    "opencode_title": ["OpenCode", "OpenCode", "OpenCode", "OpenCode", "OpenCode"],
+    "note_opencode": ["via the OpenCode CLI's own login", "через вход в самом OpenCode CLI", "über die Anmeldung des OpenCode-CLI", "con la sesión del propio CLI de OpenCode", "via la connexion du CLI OpenCode"],
+    "opencode_section": ["OpenCode (CLI)", "OpenCode (CLI)", "OpenCode (CLI)", "OpenCode (CLI)", "OpenCode (CLI)"],
+    "err_no_opencode": ["OpenCode CLI not found. Install it: `brew install sst/tap/opencode` (or `curl -fsSL https://opencode.ai/install | bash`).", "OpenCode CLI не найден. Установите его: `brew install sst/tap/opencode` (или `curl -fsSL https://opencode.ai/install | bash`).", "OpenCode-CLI nicht gefunden. Installieren: `brew install sst/tap/opencode` (oder `curl -fsSL https://opencode.ai/install | bash`).", "No se encontró OpenCode CLI. Instálalo: `brew install sst/tap/opencode` (o `curl -fsSL https://opencode.ai/install | bash`).", "OpenCode CLI introuvable. Installez-le : `brew install sst/tap/opencode` (ou `curl -fsSL https://opencode.ai/install | bash`)."],
+    "err_opencode_login": ["OpenCode has no provider. Run `opencode auth login` in a terminal and add one.", "У OpenCode нет провайдера. Выполните `opencode auth login` в терминале и добавьте его.", "OpenCode hat keinen Anbieter. Führen Sie `opencode auth login` im Terminal aus und fügen Sie einen hinzu.", "OpenCode no tiene proveedor. Ejecuta `opencode auth login` en la terminal y añade uno.", "OpenCode n'a aucun fournisseur. Lancez `opencode auth login` dans un terminal et ajoutez-en un."],
+    "err_opencode": ["OpenCode returned an error: {0}", "OpenCode вернул ошибку: {0}", "OpenCode meldete einen Fehler: {0}", "OpenCode devolvió un error: {0}", "OpenCode a renvoyé une erreur : {0}"],
     "quit_app": ["Quit Lumi", "Выйти из Lumi", "Lumi beenden", "Salir de Lumi", "Quitter Lumi"],
     "uninstall": ["Uninstall Lumi…", "Удалить Lumi…", "Lumi deinstallieren…", "Desinstalar Lumi…", "Désinstaller Lumi…"],
     "uninstall_title": ["Uninstall Lumi?", "Удалить Lumi?", "Lumi deinstallieren?", "¿Desinstalar Lumi?", "Désinstaller Lumi ?"],
@@ -201,6 +219,18 @@ enum S {
     static var keySpace: String { format("key_space", []) }
     static var hotkeyManual: String { format("hotkey_manual", []) }
     static var copy: String { format("copy", []) }
+    static var copyMarkdown: String { format("copy_markdown", []) }
+    static var copied: String { format("copied", []) }
+    static var mdPartial: String { format("md_partial", []) }
+    static var mdModel: String { format("md_model", []) }
+    static var mdRole: String { format("md_role", []) }
+    static var mdSources: String { format("md_sources", []) }
+    static var roleSection: String { format("role_section", []) }
+    static var roleDefault: String { format("role_default", []) }
+    static var roleCodeReview: String { format("role_code_review", []) }
+    static var roleFixRefactor: String { format("role_fix_refactor", []) }
+    static var roleConcise: String { format("role_concise", []) }
+    static var roleTranslate: String { format("role_translate", []) }
     static var authChecking: String { format("auth_checking", []) }
     static var authOk: String { format("auth_ok", []) }
     static var authSignedOut: String { format("auth_signed_out", []) }
@@ -275,6 +305,12 @@ enum S {
     static var errNoCodex: String { format("err_no_codex", []) }
     static var errCodexLogin: String { format("err_codex_login", []) }
     static func errCodex(_ a0: String) -> String { format("err_codex", [a0]) }
+    static var opencodeTitle: String { format("opencode_title", []) }
+    static var noteOpencode: String { format("note_opencode", []) }
+    static var opencodeSection: String { format("opencode_section", []) }
+    static var errNoOpencode: String { format("err_no_opencode", []) }
+    static var errOpencodeLogin: String { format("err_opencode_login", []) }
+    static func errOpencode(_ a0: String) -> String { format("err_opencode", [a0]) }
     static var quitApp: String { format("quit_app", []) }
     static var uninstall: String { format("uninstall", []) }
     static var uninstallTitle: String { format("uninstall_title", []) }
