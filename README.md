@@ -16,6 +16,12 @@
 | Hotkey | **⌥ + the key left of 1** (`` ` `` or §) | **Alt + the key left of 1** (`` ` ``, Ё, ^, ² — any layout) | **Ctrl+Space** (Alt + the key left of 1 is taken by GNOME and KDE) |
 | Code for this platform only | [`macos`](https://github.com/AlbertS15/Lumi/tree/macos) branch | [`windows`](https://github.com/AlbertS15/Lumi/tree/windows) branch | folder [`linux/`](linux) in `main` |
 
+### Quick start
+
+1. Download the release for your platform: `Lumi-macOS.dmg`, the Windows installer or portable `.exe`, or a Linux `.deb`, `.rpm` or AppImage matching your CPU. The source archives are for building from source.
+2. Launch Lumi. Windows SmartScreen or macOS Gatekeeper may warn about the publisher on first launch. Check that the file came from the official Releases page before continuing.
+3. Open the bar with **⌥ + the key left of 1** on macOS, **Alt + the key left of 1** on Windows or **Ctrl+Space** on Linux.
+
 The hotkey can be changed in Lumi's welcome window: “Change” under the key caps.
 
 Interface in five languages: English, Русский, Deutsch, Español, Français (the system's by default).
@@ -27,10 +33,12 @@ Interface in five languages: English, Русский, Deutsch, Español, França
 - **Search** apps and files: the Spotlight index on Mac, the Start menu and Windows Search on Windows. Lumi tells a search from a question by itself.
 - **Ask my files** (experimental, Windows and Linux): pick folders and ask questions about your own .txt, .md, .pdf and .docx files. Everything stays on your computer, answered by the local Ollama only. See [docs/ASK-MY-FILES.md](docs/ASK-MY-FILES.md).
 - **Answers right in the bar**, streamed as they are written; follow-up questions continue the conversation.
-- **Subscriptions without API keys**, through each service's official tool:
+- **CLI providers** for your existing accounts and configured models:
   - Claude — [Claude Code](https://claude.com/claude-code) (`claude`): Haiku, Sonnet, Opus, Fable;
   - ChatGPT Plus — [Codex CLI](https://github.com/openai/codex) (`codex login`);
-  - Gemini — [Gemini CLI](https://github.com/google-gemini/gemini-cli) (sign in with Google; 3.1 Pro, 3.8 Flash, 3.1 Flash-Lite).
+  - Gemini — [Gemini CLI](https://github.com/google-gemini/gemini-cli) (sign in with Google; 3.1 Pro, 3.8 Flash, 3.1 Flash-Lite);
+  - OpenCode — [OpenCode CLI](https://opencode.ai/) (`opencode`; Windows and Linux, uses the CLI’s default model).
+- **Roles and Markdown** (Windows and Linux): pick a role next to the model. Changes apply to your next request. **Copy Markdown** copies the prompt, context and answer to the clipboard.
 - **Ask in ChatGPT** (⇧⌘↩ / Ctrl+Shift+Enter) opens chatgpt.com with your question.
 - **Any OpenAI-compatible service**: OpenRouter, OpenAI, DeepSeek, Groq, Mistral, YandexGPT, GigaChat.
 - **Local models** through Ollama and LM Studio — free, offline, work in any country.
@@ -94,6 +102,8 @@ If it complains about FUSE, run it with `--appimage-extract-and-run` or install 
 
 **Build from source.** Needs the .NET 8 SDK: `./linux/package.sh` builds `dist/Lumi-x86_64.AppImage` (on an ARM machine, or with `LUMI_ARCH=arm64`, `dist/Lumi-aarch64.AppImage`). Code: `linux/Lumi/` (Avalonia, .NET 8), sharing the AI runners, settings and strings with `windows/Lumi/`.
 
+**Lumi OS (experimental)** is a separate project. Lumi runs independently. [AlbertS15/Lumi-OS](https://github.com/AlbertS15/Lumi-OS)
+
 ## Keys
 
 | Key | Action |
@@ -108,9 +118,10 @@ If it complains about FUSE, run it with `--appimage-extract-and-run` or install 
 
 ## For developers
 
-- `main` holds both apps; all changes go here.
-- `macos` and `windows` hold one platform each. GitHub Actions rebuilds them on every change to `main`; don't edit them by hand.
+- `main` is the monorepo: `Sources/` for macOS, `windows/` for Windows and `linux/` for Linux.
+- GitHub Actions rebuilds the `macos` and `windows` branches from `main`. The `android` branch contains the Android app.
 - `strings/strings.json` has every interface text in every language. After editing, run `python3 strings/generate.py` to regenerate `Sources/Strings.swift` and `windows/Lumi/Strings.cs`.
+- To add or override a role, close Lumi and edit `settings.json` in `%APPDATA%\Lumi` (Windows) or `~/.config/Lumi` (Linux). In `RolePresets`, add an object such as `{"Id":"proofread","Name":"Proofread","Instruction":"Correct grammar while preserving tone."}`. Use an existing ID to override it (`default`, `code-review`, `fix-refactor`, `concise`, `translate`).
 
 **Releasing.** Write `release-notes/vX.Y.Z.html` (Telegram HTML: `<b>`, `<i>`, `<a>`, `<code>`, up to ~3900 characters), then:
 

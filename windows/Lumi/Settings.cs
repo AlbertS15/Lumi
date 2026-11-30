@@ -132,6 +132,46 @@ public sealed class Settings
     /// "claude:<id>" or "custom:<guid>".
     public string Choice { get; set; } = "claude:";
     public List<Connection> Connections { get; set; } = new();
+    public string RolePresetId { get; set; } = RolePreset.DefaultId;
+    public List<RolePreset> RolePresets { get; set; } = new();
+
+    internal IReadOnlyList<RolePreset> AvailableRoles()
+    {
+        var roles = new Dictionary<string, RolePreset>(StringComparer.OrdinalIgnoreCase);
+        foreach (var role in RolePreset.BuiltIn()) roles.Add(role.Id, role);
+        if (RolePresets != null)
+        {
+            foreach (var role in RolePresets)
+            {
+                if (role == null || string.IsNullOrWhiteSpace(role.Id) || string.IsNullOrWhiteSpace(role.Name) ||
+                    string.IsNullOrWhiteSpace(role.Instruction)) continue;
+                var id = role.Id.Trim();
+                roles[id] = new RolePreset(id, role.Name.Trim(), role.Instruction.Trim());
+            }
+        }
+        return roles.Values.ToArray();
+    }
+
+    internal RolePreset SelectedRole(IReadOnlyList<RolePreset>? roles = null)
+    {
+        roles ??= AvailableRoles();
+        return roles.FirstOrDefault(role => string.Equals(role.Id, RolePresetId, StringComparison.OrdinalIgnoreCase))
+            ?? roles[0];
+    }
+
+    internal void SelectRole(string id)
+    {
+        if (id == RolePresetId) return;
+        var previous = RolePresetId;
+        RolePresetId = id;
+        try { WriteSettings(FilePath); }
+        catch
+        {
+            RolePresetId = previous;
+            throw;
+        }
+    }
+
     public bool ShowWelcomeOnLaunch { get; set; } = true;
     /// Whether results offer "Ask in ChatGPT" (opens chatgpt.com on the person's own login).
     public bool ShowChatGpt { get; set; } = true;
@@ -190,6 +230,12 @@ public sealed class Settings
 
     internal void SaveTo(string filePath)
     {
+        WriteSettings(filePath);
+        Changed?.Invoke();
+    }
+
+    private void WriteSettings(string filePath)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
         var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
         // Written next to the target, then moved over it in one step: a crash, a full disk or a killed
@@ -211,7 +257,6 @@ public sealed class Settings
         {
             try { if (File.Exists(temp)) File.Delete(temp); } catch { }
         }
-        Changed?.Invoke();
     }
 
     [JsonIgnore]
@@ -225,11 +270,14 @@ public sealed class Settings
         System.Array.Find(ClaudeModel.All, m => "claude:" + m.Id == Choice) ?? ClaudeModel.All[0];
 
     [JsonIgnore]
-    public string ChoiceTitle => Connection?.Name ?? GeminiModel?.Title ?? (IsCodex ? S.CodexTitle : ClaudeModel.Title);
+    public string ChoiceTitle => Connection?.Name ?? GeminiModel?.Title ?? (IsCodex ? S.CodexTitle : IsOpenCode ? AnswerText.OpenCodeTitle : ClaudeModel.Title);
 
     /// "codex:" = ChatGPT through Codex CLI on the person's own login.
     [JsonIgnore]
     public bool IsCodex => Choice == "codex:";
+
+    [JsonIgnore]
+    public bool IsOpenCode => Choice == "opencode:";
 
     /// The Gemini model when the choice is "gemini:<id>", else null.
     [JsonIgnore]

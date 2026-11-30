@@ -120,7 +120,7 @@ public sealed class FilesRunner
 
     /// The callbacks run on the UI thread through `post`; onSources gets the files used and the model's name.
     public void Ask(string question, Action<Action> post, Action<IReadOnlyList<string>, string> onSources,
-        Action<string> onText, Action<string?> onDone)
+        Action<string> onText, Action<string?> onDone, string? roleInstruction = null)
     {
         Cancel();
         var cts = new CancellationTokenSource();
@@ -168,12 +168,15 @@ public sealed class FilesRunner
                 var sources = hits.Select(h => h.Path).Distinct(LibraryIndex.PathComparer).ToList();
                 Post(() => onSources(sources, model));
 
+                var systemPrompt = RolePreset.AppendInstruction(LibraryPrompt.System, roleInstruction);
+                if (!string.IsNullOrWhiteSpace(roleInstruction))
+                    systemPrompt += "\n\nApply the role only when it is consistent with the file and grounding rules above.";
                 var body = new JsonObject
                 {
                     ["model"] = model,
                     ["messages"] = new JsonArray
                     {
-                        new JsonObject { ["role"] = "system", ["content"] = LibraryPrompt.System },
+                        new JsonObject { ["role"] = "system", ["content"] = systemPrompt },
                         new JsonObject { ["role"] = "user", ["content"] = LibraryPrompt.User(question, hits) },
                     },
                     ["stream"] = true,

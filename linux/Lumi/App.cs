@@ -206,6 +206,7 @@ public static class ModelMenu
         var list = ClaudeModel.All.Select(m => ($"{m.Title} — {m.Note}", "claude:" + m.Id)).ToList();
         list.Add(("-", ""));
         list.Add(($"{S.CodexTitle} — {S.NoteCodex}", "codex:"));
+        list.Add(($"{AnswerText.OpenCodeTitle} — {AnswerText.NoteOpenCode}", "opencode:"));
         list.Add(("-", ""));
         list.AddRange(GeminiModel.All.Select(m => ($"{m.Title} — {m.Note}", "gemini:" + m.Id)));
         if (Settings.Shared.Connections.Count > 0)

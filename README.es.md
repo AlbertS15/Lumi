@@ -16,6 +16,12 @@
 | Atajo | **⌥ + la tecla a la izquierda del 1** | **Alt + la tecla a la izquierda del 1** (`` ` ``, º, Ё, ^ — cualquier distribución) | **Ctrl+Espacio** (Alt + la tecla a la izquierda del 1 ya la usan GNOME y KDE) |
 | Solo el código de esta plataforma | rama [`macos`](https://github.com/AlbertS15/Lumi/tree/macos) | rama [`windows`](https://github.com/AlbertS15/Lumi/tree/windows) | carpeta [`linux/`](linux) en `main` |
 
+### Inicio rápido
+
+1. Descarga el paquete de tu sistema: `Lumi-macOS.dmg`, el instalador o el `.exe` portátil para Windows, o un `.deb`, `.rpm` o AppImage de Linux para tu arquitectura. No necesitas el código fuente.
+2. Abre Lumi. En el primer inicio, SmartScreen de Windows o Gatekeeper de macOS pueden mostrar un aviso sobre el editor. Antes de continuar, comprueba que el archivo viene de la página oficial de Releases.
+3. Abre la barra con el atajo global **⌥ + la tecla a la izquierda del 1** en macOS, **Alt + la tecla a la izquierda del 1** en Windows o **Ctrl+Espacio** en Linux.
+
 El atajo se puede cambiar en la ventana de bienvenida de Lumi: «Cambiar» bajo las teclas.
 
 Interfaz en cinco idiomas: English, Русский, Deutsch, Español, Français (por defecto, el del sistema).
@@ -26,10 +32,12 @@ Interfaz en cinco idiomas: English, Русский, Deutsch, Español, Français
 
 - **Búsqueda** de aplicaciones y archivos: el índice de Spotlight en Mac, el menú Inicio y Windows Search en Windows. Lumi distingue sola una búsqueda de una pregunta.
 - **Respuestas en la propia barra**, que se escriben a medida que llegan; las preguntas de seguimiento continúan la conversación.
-- **Suscripciones sin claves de API**, mediante las herramientas oficiales de cada servicio:
+- **Proveedores por CLI** para tus cuentas y modelos configurados:
   - Claude — [Claude Code](https://claude.com/claude-code) (`claude`): Haiku, Sonnet, Opus, Fable;
   - ChatGPT Plus — [Codex CLI](https://github.com/openai/codex) (`codex login`);
-  - Gemini — [Gemini CLI](https://github.com/google-gemini/gemini-cli) (inicio de sesión con Google; 3.1 Pro, 3.8 Flash, 3.1 Flash-Lite).
+  - Gemini — [Gemini CLI](https://github.com/google-gemini/gemini-cli) (inicio de sesión con Google; 3.1 Pro, 3.8 Flash, 3.1 Flash-Lite);
+  - OpenCode — [OpenCode CLI](https://opencode.ai/) (`opencode`, Windows y Linux, usa el modelo predeterminado de la CLI).
+- **Roles y Markdown** (Windows y Linux): elige un rol junto al modelo para la próxima consulta. «Copiar Markdown» copia la consulta, el contexto y la respuesta al portapapeles.
 - **Preguntar en ChatGPT** (⇧⌘↩ / Ctrl+Mayús+Intro) abre chatgpt.com con tu pregunta.
 - **Cualquier servicio compatible con OpenAI**: OpenRouter, OpenAI, DeepSeek, Groq, Mistral, YandexGPT, GigaChat.
 - **Modelos locales** con Ollama y LM Studio: gratis, sin conexión y en cualquier país.
@@ -91,6 +99,8 @@ Si se queja de FUSE, ábrelo con `--appimage-extract-and-run` o instala `libfuse
 
 **Compilar.** Necesita el SDK de .NET 8: `./linux/package.sh` crea `dist/Lumi-x86_64.AppImage`. Código: `linux/Lumi/` (Avalonia, .NET 8).
 
+**Lumi OS (experimental)** es un proyecto independiente. Lumi funciona por su cuenta. [AlbertS15/Lumi-OS](https://github.com/AlbertS15/Lumi-OS)
+
 ## Teclas
 
 | Tecla | Acción |
@@ -105,9 +115,10 @@ Si se queja de FUSE, ábrelo con `--appimage-extract-and-run` o instala `libfuse
 
 ## Para desarrolladores
 
-- `main` contiene las dos aplicaciones; todos los cambios van aquí.
-- `macos` y `windows` contienen una plataforma cada una. GitHub Actions las regenera con cada cambio en `main`; no las edites a mano.
+- `main` es el monorepo: `Sources/` para macOS, `windows/` para Windows y `linux/` para Linux.
+- GitHub Actions regenera las ramas `macos` y `windows` a partir de `main`. La rama `android` contiene la aplicación para Android.
 - `strings/strings.json` reúne todos los textos de la interfaz en todos los idiomas. Tras editarlo, ejecuta `python3 strings/generate.py`.
+- Para añadir o sobrescribir un rol, cierra Lumi y edita `settings.json` en `%APPDATA%\Lumi` (Windows) o `~/.config/Lumi` (Linux). Añade a `RolePresets` un objeto con `Id`, `Name` e `Instruction`. Para sobrescribir un rol, usa su ID: `default`, `code-review`, `fix-refactor`, `concise` o `translate`.
 
 Cómo publicar una versión: consulta el [README en inglés](README.md#for-developers).
 

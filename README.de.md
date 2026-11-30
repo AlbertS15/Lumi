@@ -16,6 +16,12 @@
 | Tastenkürzel | **⌥ + Taste links neben der 1** (auf deutscher Tastatur ⌥ ^) | **Alt + Taste links neben der 1** (`` ` ``, ^, Ё, ² – jedes Layout) | **Strg+Leertaste** (Alt + Taste links neben der 1 belegen GNOME und KDE) |
 | Nur der Code dieser Plattform | Branch [`macos`](https://github.com/AlbertS15/Lumi/tree/macos) | Branch [`windows`](https://github.com/AlbertS15/Lumi/tree/windows) | Ordner [`linux/`](linux) in `main` |
 
+### Schnellstart
+
+1. Laden Sie das fertige Paket für Ihr System: `Lumi-macOS.dmg`, das Windows-Installationsprogramm oder die portable `.exe`, unter Linux eine passende `.deb`-, `.rpm`- oder AppImage-Datei. Die Quellcodearchive brauchen Sie dafür nicht.
+2. Starten Sie Lumi. Beim ersten Start kann Windows SmartScreen oder macOS Gatekeeper vor dem Herausgeber warnen. Prüfen Sie vor dem Fortfahren, ob die Datei von der offiziellen Releases-Seite stammt.
+3. Öffnen Sie die Leiste systemweit mit **⌥ + Taste links neben der 1** auf dem Mac, **Alt + Taste links neben der 1** unter Windows oder **Strg+Leertaste** unter Linux.
+
 Das Tastenkürzel lässt sich im Startfenster von Lumi ändern: „Ändern“ unter den Tasten.
 
 Oberfläche in fünf Sprachen: English, Русский, Deutsch, Español, Français (standardmäßig die Systemsprache).
@@ -26,10 +32,12 @@ Oberfläche in fünf Sprachen: English, Русский, Deutsch, Español, Fran�
 
 - **Suche** nach Programmen und Dateien: über den Spotlight-Index auf dem Mac, über das Startmenü und Windows Search unter Windows. Lumi erkennt selbst, ob Sie suchen oder fragen.
 - **Antworten direkt in der Leiste**, Wort für Wort; Rückfragen setzen das Gespräch fort.
-- **Abos ohne API-Schlüssel** – über die offiziellen Programme der Dienste:
+- **CLI-Anbieter** für Ihre bestehenden Konten und eingerichteten Modelle:
   - Claude – [Claude Code](https://claude.com/claude-code) (`claude`): Haiku, Sonnet, Opus, Fable;
   - ChatGPT Plus – [Codex CLI](https://github.com/openai/codex) (`codex login`);
-  - Gemini – [Gemini CLI](https://github.com/google-gemini/gemini-cli) (Anmeldung mit Google; 3.1 Pro, 3.8 Flash, 3.1 Flash-Lite).
+  - Gemini – [Gemini CLI](https://github.com/google-gemini/gemini-cli) (Anmeldung mit Google; 3.1 Pro, 3.8 Flash, 3.1 Flash-Lite);
+  - OpenCode – [OpenCode CLI](https://opencode.ai/) (`opencode`; Windows und Linux, mit dem CLI-Standardmodell).
+- **Rollen und Markdown** (Windows und Linux): Wählen Sie neben dem Modell eine Rolle für die nächste Anfrage. „Markdown kopieren“ legt Anfrage, Kontext und Antwort in die Zwischenablage.
 - **In ChatGPT fragen** (⇧⌘↩ / Strg+Umschalt+Enter) öffnet chatgpt.com mit Ihrer Frage.
 - **Jeder OpenAI-kompatible Dienst**: OpenRouter, OpenAI, DeepSeek, Groq, Mistral, YandexGPT, GigaChat.
 - **Lokale Modelle** über Ollama und LM Studio – kostenlos, offline, in jedem Land.
@@ -91,6 +99,8 @@ Bei einer Meldung zu FUSE mit `--appimage-extract-and-run` starten oder `libfuse
 
 **Aus dem Quellcode bauen.** Braucht das .NET 8 SDK: `./linux/package.sh` baut `dist/Lumi-x86_64.AppImage`. Code: `linux/Lumi/` (Avalonia, .NET 8).
 
+**Lumi OS (experimentell)** ist ein eigenständiges Projekt. Lumi läuft unabhängig davon. [AlbertS15/Lumi-OS](https://github.com/AlbertS15/Lumi-OS)
+
 ## Tasten
 
 | Taste | Aktion |
@@ -105,9 +115,10 @@ Bei einer Meldung zu FUSE mit `--appimage-extract-and-run` starten oder `libfuse
 
 ## Für Entwickler
 
-- `main` enthält beide Apps; alle Änderungen gehören hierher.
-- `macos` und `windows` enthalten je eine Plattform. GitHub Actions baut sie bei jeder Änderung an `main` neu – bitte nicht von Hand bearbeiten.
+- `main` ist das gemeinsame Repository: `Sources/` für macOS, `windows/` für Windows und `linux/` für Linux.
+- GitHub Actions baut die Branches `macos` und `windows` aus `main` neu. Im Branch `android` liegt die Android-App.
 - `strings/strings.json` enthält alle Oberflächentexte in allen Sprachen. Nach Änderungen `python3 strings/generate.py` ausführen.
+- Beenden Sie Lumi, um in `settings.json` Rollen hinzuzufügen oder zu überschreiben. Die Datei liegt unter `%APPDATA%\Lumi` (Windows) oder `~/.config/Lumi` (Linux). Ergänzen Sie in `RolePresets` ein Objekt mit `Id`, `Name` und `Instruction`. Zum Überschreiben verwenden Sie eine vorhandene ID: `default`, `code-review`, `fix-refactor`, `concise` oder `translate`.
 
 Details zum Veröffentlichen einer Version: siehe [englische README](README.md#for-developers).
 

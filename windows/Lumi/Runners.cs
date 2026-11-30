@@ -101,7 +101,7 @@ public sealed class ClaudeRunner
     }
 
     /// The callbacks run on the UI thread through `post`.
-    public void Ask(string question, Action<Action> post, Action<string> onText, Action<string?> onDone)
+    public void Ask(string question, Action<Action> post, Action<string> onText, Action<string?> onDone, string? roleInstruction = null)
     {
         Cancel();
         if (Binary == null)
@@ -125,7 +125,7 @@ public sealed class ClaudeRunner
         foreach (var a in new[]
                  {
                      "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                     "--append-system-prompt", SystemPrompt,
+                     "--append-system-prompt", RolePreset.AppendInstruction(SystemPrompt, roleInstruction),
                      "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch",
                  })
             psi.ArgumentList.Add(a);
@@ -211,7 +211,8 @@ public sealed class ClaudeRunner
 public sealed class ApiRunner
 {
     // No whole-request timeout: a long answer is normal. A stream that stops sending is caught per read instead.
-    private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClient SharedHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private readonly HttpClient _http;
 
     /// How long the stream may stay silent — before the headers or between tokens — before it counts as dead.
     /// Generous on purpose: an Ollama model that thinks before answering can be quiet for a while.
@@ -223,6 +224,10 @@ public sealed class ApiRunner
 
     private CancellationTokenSource? _cts;
     private readonly List<(string Role, string Content)> _history = new();
+
+    public ApiRunner() : this(SharedHttp) { }
+
+    internal ApiRunner(HttpClient http) => _http = http;
 
     public void Reset()
     {
@@ -236,7 +241,7 @@ public sealed class ApiRunner
         _cts = null;
     }
 
-    public void Ask(string question, Connection c, Action<Action> post, Action<string> onText, Action<string?> onDone)
+    public void Ask(string question, Connection c, Action<Action> post, Action<string> onText, Action<string?> onDone, string? roleInstruction = null)
     {
         Cancel();
         var cts = new CancellationTokenSource();
@@ -245,7 +250,11 @@ public sealed class ApiRunner
         var messages = new JsonArray();
         // Lumi's own Ollama models carry their own prompt; sending ours would replace it.
         var ownModel = Ollama.IsOllama(c.BaseUrl) && c.Model.StartsWith("lumi", StringComparison.OrdinalIgnoreCase);
-        if (!ownModel) messages.Add(new JsonObject { ["role"] = "system", ["content"] = ClaudeRunner.SystemPrompt });
+        if (!ownModel || !string.IsNullOrWhiteSpace(roleInstruction))
+        {
+            var baseline = ownModel ? LumiModels.SystemFor(OperatingSystem.IsWindows() ? "Windows" : "Linux") : ClaudeRunner.SystemPrompt;
+            messages.Add(new JsonObject { ["role"] = "system", ["content"] = RolePreset.AppendInstruction(baseline, roleInstruction) });
+        }
         foreach (var (role, content) in _history) messages.Add(new JsonObject { ["role"] = role, ["content"] = content });
         messages.Add(new JsonObject { ["role"] = "user", ["content"] = question });
         var body = new JsonObject { ["model"] = c.Model, ["messages"] = messages, ["stream"] = true };
@@ -284,7 +293,7 @@ public sealed class ApiRunner
                     request.Headers.TryAddWithoutValidation("OpenAI-Project", c.Model.Substring(6).Split('/')[0]);
 
                 stall.CancelAfter(stallTime);
-                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token);
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token);
                 if (!response.IsSuccessStatusCode)
                 {
                     var text = await response.Content.ReadAsStringAsync(stall.Token);
@@ -475,7 +484,7 @@ public sealed class CodexRunner
         _process = null;
     }
 
-    public void Ask(string question, Action<Action> post, Action<string> onText, Action<string?> onDone)
+    public void Ask(string question, Action<Action> post, Action<string> onText, Action<string?> onDone, string? roleInstruction = null)
     {
         Cancel();
         var binary = Binary;
@@ -485,7 +494,7 @@ public sealed class CodexRunner
             return;
         }
 
-        var input = new StringBuilder(ClaudeRunner.SystemPrompt + " Do not run commands or read files; just answer.\n\n");
+        var input = new StringBuilder(RolePreset.AppendInstruction(ClaudeRunner.SystemPrompt + " Do not run commands or read files; just answer.", roleInstruction)).Append("\n\n");
         foreach (var (q, a) in _history) input.Append($"User: {q}\n\nAssistant: {a}\n\n");
         input.Append(_history.Count == 0 ? question : "User: " + question);
 
@@ -577,6 +586,211 @@ public sealed class CodexRunner
     }
 }
 
+/// Streams OpenCode's JSONL output using the model configured in the CLI.
+public sealed class OpenCodeRunner
+{
+    private readonly Func<ProcessStartInfo?> _startInfo;
+    private readonly List<(string Question, string Answer)> _history = new();
+    // Requests and callbacks are serialized by the caller's UI dispatcher.
+    private Process? _process;
+    private long _requestId;
+
+    public OpenCodeRunner() : this(CreateStartInfo) { }
+
+    internal OpenCodeRunner(Func<ProcessStartInfo?> startInfo) => _startInfo = startInfo;
+
+    public void Reset()
+    {
+        Cancel();
+        _history.Clear();
+    }
+
+    public void Cancel()
+    {
+        ++_requestId;
+        var process = _process;
+        _process = null;
+        if (process != null) TryKill(process);
+    }
+
+    private static void TryKill(Process process)
+    {
+        try { process.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+    }
+
+    private static ProcessStartInfo? CreateStartInfo()
+    {
+        var binary = Tools.Find("opencode");
+        if (binary == null) return null;
+
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Lumi", "opencode");
+        Directory.CreateDirectory(dir);
+        var info = new ProcessStartInfo(binary) { WorkingDirectory = dir };
+        if (OperatingSystem.IsWindows() && binary.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+        {
+            info.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            info.Environment["LUMI_OPENCODE_BIN"] = Path.GetFullPath(binary);
+            info.Arguments = "/d /v:off /s /c \"\"%LUMI_OPENCODE_BIN%\" run --format json\"";
+        }
+        else
+        {
+            info.ArgumentList.Add("run");
+            info.ArgumentList.Add("--format");
+            info.ArgumentList.Add("json");
+        }
+        info.Environment["OPENCODE_PERMISSION"] = "{\"*\":\"deny\"}";
+        return info;
+    }
+
+    public void Ask(string question, Action<Action> post, Action<string> onChunk, Action<string?> onDone, string? roleInstruction = null)
+    {
+        Cancel();
+        var id = _requestId;
+        Process process;
+        try
+        {
+            var info = _startInfo();
+            if (info == null)
+            {
+                post(() => { if (_requestId == id) onDone(AnswerText.ErrNoOpenCode); });
+                return;
+            }
+
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.RedirectStandardInput = true;
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            info.StandardInputEncoding = new UTF8Encoding(false);
+            info.StandardOutputEncoding = Encoding.UTF8;
+            info.StandardErrorEncoding = Encoding.UTF8;
+            process = Process.Start(info) ?? throw new InvalidOperationException(AnswerText.OpenCodeTitle);
+        }
+        catch (Exception e)
+        {
+            post(() => { if (_requestId == id) onDone(AnswerText.ErrOpenCode(e.Message)); });
+            return;
+        }
+
+        _process = process;
+        var input = new StringBuilder(RolePreset.AppendInstruction(ClaudeRunner.SystemPrompt + " Answer directly without using tools.", roleInstruction)).Append("\n\n");
+        foreach (var (q, a) in _history) input.Append($"User: {q}\n\nAssistant: {a}\n\n");
+        input.Append("User: ").Append(question);
+        var prompt = input.ToString();
+        _ = Task.Run(async () =>
+        {
+            var reply = new StringBuilder();
+            string? error = null;
+            using (process)
+            {
+                try
+                {
+                    var write = WriteInputAsync(process.StandardInput, prompt);
+                    var stderr = DrainStderrAsync(process.StandardError);
+                    try
+                    {
+                        while (await process.StandardOutput.ReadLineAsync() is { } line)
+                        {
+                            var (chunk, failure) = ParseEvent(line);
+                            error ??= failure;
+                            if (string.IsNullOrEmpty(chunk)) continue;
+                            var piece = reply.Length == 0 ? chunk : "\n\n" + chunk;
+                            reply.Append(piece);
+                            post(() =>
+                            {
+                                if (_requestId == id && _process == process) onChunk(piece);
+                            });
+                        }
+                    }
+                    catch (IOException e)
+                    {
+                        error ??= e.Message;
+                        TryKill(process);
+                    }
+
+                    await process.WaitForExitAsync();
+                    var diagnostics = await stderr;
+                    var inputError = await write;
+                    if (process.ExitCode != 0)
+                    {
+                        var detail = error ?? (diagnostics.Length > 0 ? diagnostics : inputError);
+                        error = AnswerText.ErrOpenCode(detail == null ? $"exit {process.ExitCode}" : $"exit {process.ExitCode}: {detail}");
+                    }
+                    else if ((error ?? inputError) is { } failure)
+                        error = AnswerText.ErrOpenCode(failure);
+                    else if (string.IsNullOrWhiteSpace(reply.ToString()))
+                        error = diagnostics.Length > 0 ? AnswerText.ErrOpenCode(diagnostics) : S.ErrEmpty(AnswerText.OpenCodeTitle);
+                }
+                catch (Exception e)
+                {
+                    TryKill(process);
+                    error = AnswerText.ErrOpenCode(e.Message);
+                }
+            }
+
+            post(() =>
+            {
+                if (_requestId != id || _process != process) return;
+                _process = null;
+                if (error == null) _history.Add((question, reply.ToString()));
+                onDone(error);
+            });
+        });
+    }
+
+    private static async Task<string?> WriteInputAsync(StreamWriter stdin, string prompt)
+    {
+        try
+        {
+            await using (stdin)
+                await stdin.WriteAsync(prompt);
+            return null;
+        }
+        catch (IOException e) { return e.Message; }
+    }
+
+    private static async Task<string> DrainStderrAsync(StreamReader stderr)
+    {
+        var tail = new StringBuilder();
+        var buffer = new char[4096];
+        try
+        {
+            int count;
+            while ((count = await stderr.ReadAsync(buffer, 0, buffer.Length)) != 0)
+            {
+                tail.Append(buffer, 0, count);
+                if (tail.Length > buffer.Length) tail.Remove(0, tail.Length - buffer.Length);
+            }
+        }
+        catch (IOException e) { return e.Message; }
+        return tail.ToString().Trim();
+    }
+
+    internal static (string? Text, string? Error) ParseEvent(string line)
+    {
+        try
+        {
+            var obj = JsonNode.Parse(line) as JsonObject;
+            if (StringValue(obj?["type"]) == "text" && obj?["part"] is JsonObject part)
+                return (StringValue(part["text"]), null);
+            if (StringValue(obj?["type"]) == "error")
+            {
+                var error = obj?["error"] as JsonObject;
+                var data = error?["data"] as JsonObject;
+                var detail = StringValue(data?["message"]) ?? StringValue(error?["message"]) ?? StringValue(obj?["message"]);
+                return (null, string.IsNullOrWhiteSpace(detail) ? "error" : detail);
+            }
+        }
+        catch (JsonException) { }
+        return (null, null);
+    }
+
+    private static string? StringValue(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+}
+
 /// Runs Gemini CLI headless on the person's own Google login and streams the reply.
 /// Headless runs keep no conversation here, so follow-ups carry the history in the prompt.
 public sealed class GeminiRunner
@@ -610,7 +824,7 @@ public sealed class GeminiRunner
         _process = null;
     }
 
-    public void Ask(string question, GeminiModel model, Action<Action> post, Action<string> onText, Action<string?> onDone)
+    public void Ask(string question, GeminiModel model, Action<Action> post, Action<string> onText, Action<string?> onDone, string? roleInstruction = null)
     {
         Cancel();
         var binary = Binary;
@@ -636,7 +850,7 @@ public sealed class GeminiRunner
             StandardInputEncoding = new UTF8Encoding(false),
             WorkingDirectory = WorkFolder,
         };
-        foreach (var a in new[] { "-p", "Answer briefly, in the language of the question.", "--output-format", "stream-json", "--approval-mode", "plan" })
+        foreach (var a in new[] { "-p", RolePreset.AppendInstruction("Answer briefly, in the language of the question.", roleInstruction), "--output-format", "stream-json", "--approval-mode", "plan" })
             psi.ArgumentList.Add(a);
         if (model.Id != "") { psi.ArgumentList.Add("--model"); psi.ArgumentList.Add(model.Id); }
 

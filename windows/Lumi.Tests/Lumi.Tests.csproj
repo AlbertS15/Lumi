@@ -15,6 +15,7 @@
     <Compile Include="../Lumi/Strings.cs" Link="Shared/Strings.cs" />
     <Compile Include="../Lumi/LumiModels.cs" Link="Shared/LumiModels.cs" />
     <Compile Include="../Lumi/Settings.cs" Link="Shared/Settings.cs" />
+    <Compile Include="../Lumi/AnswerActions.cs" Link="Shared/AnswerActions.cs" />
     <Compile Include="../Lumi/Runners.cs" Link="Shared/Runners.cs" />
     <Compile Include="../Lumi/FilesRunner.cs" Link="Shared/FilesRunner.cs" />
   </ItemGroup>

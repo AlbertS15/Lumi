@@ -1,164 +1,148 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
-using System.Net.Sockets;
+using System.Net.Http;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using Xunit;
 
 namespace Lumi.Tests;
 
-/// C1: a cancelled/replaced request must not touch the bar or the history of the new one.
-/// Drives ApiRunner against a local SSE server: the first answer streams slowly and is
-/// replaced mid-flight; the second must complete cleanly, alone, and with clean history.
-public class ApiRunnerCancelTests : IDisposable
+public sealed class ApiRunnerCancelTests
 {
-    private readonly HttpListener _server;
-    private readonly string _baseUrl;
-    private readonly List<string> _bodies = new();
-    private readonly object _lock = new();
-
-    public ApiRunnerCancelTests()
-    {
-        var port = new TcpListener(IPAddress.Loopback, 0);
-        port.Start();
-        var free = ((IPEndPoint)port.LocalEndpoint).Port;
-        port.Stop();
-        _baseUrl = $"http://127.0.0.1:{free}/v1";
-        _server = new HttpListener();
-        _server.Prefixes.Add($"http://127.0.0.1:{free}/");
-        _server.Start();
-        Task.Run(Loop);
-    }
-
-    public void Dispose()
-    {
-        _server.Stop();
-        _server.Close();
-    }
-
-    private async Task Loop()
-    {
-        while (true)
-        {
-            HttpListenerContext ctx;
-            try { ctx = await _server.GetContextAsync(); }
-            catch { return; } // stopped
-            _ = Task.Run(() => Handle(ctx));
-        }
-    }
-
-    private async Task Handle(HttpListenerContext ctx)
-    {
-        try
-        {
-            string body;
-            using (var reader = new System.IO.StreamReader(ctx.Request.InputStream, Encoding.UTF8))
-                body = await reader.ReadToEndAsync();
-            lock (_lock) _bodies.Add(body);
-
-            ctx.Response.ContentType = "text/event-stream";
-            ctx.Response.Headers.Add("Cache-Control", "no-cache");
-            if (body.Contains("Q1"))
-            {
-                // A slow, never-ending answer: it will be cancelled mid-flight.
-                for (var i = 0; i < 200; i++)
-                {
-                    var chunk = Encoding.UTF8.GetBytes(Sse($"A1-{i}"));
-                    await ctx.Response.OutputStream.WriteAsync(chunk, 0, chunk.Length);
-                    await ctx.Response.OutputStream.FlushAsync();
-                    await Task.Delay(150);
-                }
-            }
-            else
-            {
-                var chunk = Encoding.UTF8.GetBytes(Sse("B-answer") + "data: [DONE]\n\n");
-                await ctx.Response.OutputStream.WriteAsync(chunk, 0, chunk.Length);
-            }
-            ctx.Response.OutputStream.Close();
-        }
-        catch
-        {
-            // The client hung up (cancelled): that is the point of the test.
-        }
-    }
-
-    private static string Sse(string text)
-    {
-        var delta = System.Text.Json.Nodes.JsonObject.Parse(
-            $"{{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}")!.ToJsonString();
-        return $"data: {delta}\n\n";
-    }
-
-    private async Task WaitFor(Func<bool> ok, string what)
-    {
-        for (var i = 0; i < 250 && !ok(); i++) await Task.Delay(20);
-        Assert.True(ok(), "Timed out waiting for " + what);
-    }
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+    private static Connection Connection() => new() { Name = "t", BaseUrl = "https://lumi.test/v1", Model = "test-model" };
 
     [Fact]
     public async Task ReplacedRequestLeavesTheNewOneAlone()
     {
-        var runner = new ApiRunner();
-        var conn = new Connection { Name = "t", BaseUrl = _baseUrl, Model = "test-model" };
+        using var first = new GatedSse("A1-partial", "A1-late");
+        using var handler = new SseHandler(first, Complete("B-answer"));
+        using var http = new HttpClient(handler);
+        var runner = new ApiRunner(http);
         var events = new List<string>();
-        void Add(string e) { lock (events) events.Add(e); }
+        var callbacks = Channel.CreateUnbounded<Action>();
+        using var timeout = new CancellationTokenSource(Deadline);
+        void Post(Action action) => callbacks.Writer.TryWrite(action);
 
-        runner.Ask("Q1", conn, post: a => a(),
-            onText: t => Add("1:text:" + t),
-            onDone: e => Add("1:done:" + (e ?? "null")));
+        runner.Ask("Q1", Connection(), Post, t => events.Add("1:text:" + t), e => events.Add("1:done:" + e));
+        (await callbacks.Reader.ReadAsync(timeout.Token))();
+        await first.Waiting.Task.WaitAsync(timeout.Token);
 
-        await WaitFor(() => { lock (events) return events.Any(x => x.StartsWith("1:text:")); },
-            "the first chunk of Q1");
-        int firstEventsAtReplace;
-        lock (events) firstEventsAtReplace = events.Count(x => x.StartsWith("1:"));
+        runner.Ask("Q2", Connection(), Post, t => events.Add("2:text:" + t), e => events.Add("2:done:" + e));
+        await first.Cancelled.Task.WaitAsync(timeout.Token);
+        (await callbacks.Reader.ReadAsync(timeout.Token))();
+        (await callbacks.Reader.ReadAsync(timeout.Token))();
 
-        runner.Ask("Q2", conn, post: a => a(),
-            onText: t => Add("2:text:" + t),
-            onDone: e => Add("2:done:" + (e ?? "null")));
-
-        await WaitFor(() => { lock (events) return events.Any(x => x == "2:done:null"); },
-            "Q2 to finish");
-        await Task.Delay(500); // room for any stray late callback — there must be none
-
-        lock (events)
-        {
-            Assert.Equal(firstEventsAtReplace, events.Count(x => x.StartsWith("1:")));
-            Assert.Equal("2:text:B-answer", events.Single(x => x.StartsWith("2:text:")));
-            Assert.Equal("2:done:null", events.Single(x => x.StartsWith("2:done:")));
-        }
-
-        List<string> bodies;
-        lock (_lock) bodies = _bodies.ToList();
-        var second = Assert.Single(bodies, b => b.Contains("Q2"));
-        Assert.DoesNotContain("A1-", second);          // no partial answer leaked into the new request
-        Assert.Contains("Q2", second);
-        Assert.Equal(2, bodies.Count(b => b.Contains("Q1") || b.Contains("Q2")));
+        Assert.Equal(new[] { "1:text:A1-partial", "2:text:B-answer", "2:done:" }, events);
+        Assert.DoesNotContain("A1-partial", handler.Bodies[1]);
+        Assert.DoesNotContain("Q1", handler.Bodies[1]);
+        Assert.Contains("Q2", handler.Bodies[1]);
     }
 
     [Fact]
     public async Task FinishedRequestFeedsHistoryIntoTheNextOne()
     {
-        var runner = new ApiRunner();
-        var conn = new Connection { Name = "t", BaseUrl = _baseUrl, Model = "test-model" };
+        using var handler = new SseHandler(Complete("B-answer"), Complete("C-answer"));
+        using var http = new HttpClient(handler);
+        var runner = new ApiRunner(http);
 
-        var done1 = new TaskCompletionSource();
-        runner.Ask("Q2", conn, post: a => a(), onText: _ => { },
-            onDone: e => done1.TrySetResult());
-        await done1.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("B-answer", await AskAsync(runner, "Q2"));
+        Assert.Equal("C-answer", await AskAsync(runner, "Q3"));
 
-        var done2 = new TaskCompletionSource();
-        runner.Ask("Q3", conn, post: a => a(), onText: _ => { },
-            onDone: e => done2.TrySetResult());
-        await done2.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await Task.Delay(300);
+        var messages = Messages(handler.Bodies[1]);
+        Assert.Equal(new[] { "system", "user", "assistant", "user" },
+            messages.Select(message => (string?)message?["role"]));
+        Assert.Equal(new[] { "Q2", "B-answer", "Q3" },
+            messages.Skip(1).Select(message => (string?)message?["content"]));
+    }
 
-        List<string> bodies;
-        lock (_lock) bodies = _bodies.ToList();
-        var third = Assert.Single(bodies, b => b.Contains("Q3"));
-        Assert.Contains("B-answer", third); // the finished answer is in the history
-        Assert.Contains("Q2", third);
+    [Fact]
+    public async Task ChangingRoleMidstreamKeepsCurrentAnswerAndAffectsNextRequestOnly()
+    {
+        using var first = new GatedSse("part 1", " + part 2");
+        using var handler = new SseHandler(first, Complete("next answer"));
+        using var http = new HttpClient(handler);
+        var runner = new ApiRunner(http);
+        var settings = new Settings { RolePresetId = "concise" };
+        var initialRole = settings.SelectedRole();
+        var chunks = new List<string>();
+        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Ask("Q1", Connection(), a => a(), chunks.Add, e => done.TrySetResult(e), initialRole.Instruction);
+
+        await first.Waiting.Task.WaitAsync(Deadline);
+        Assert.Equal(new[] { "part 1" }, chunks);
+        settings.RolePresetId = "translate";
+        var nextRole = settings.SelectedRole();
+        first.Release.TrySetResult();
+
+        Assert.Null(await done.Task.WaitAsync(Deadline));
+        Assert.Equal(new[] { "part 1", " + part 2" }, chunks);
+        Assert.Equal("next answer", await AskAsync(runner, "Q2", nextRole.Instruction));
+
+        var initial = Messages(handler.Bodies[0]);
+        var next = Messages(handler.Bodies[1]);
+        Assert.Contains(initialRole.Instruction, (string?)initial[0]?["content"]);
+        Assert.DoesNotContain(nextRole.Instruction, (string?)initial[0]?["content"]);
+        Assert.Contains(nextRole.Instruction, (string?)next[0]?["content"]);
+        Assert.DoesNotContain(initialRole.Instruction, handler.Bodies[1]);
+        Assert.Equal("part 1 + part 2", (string?)next[2]?["content"]);
+    }
+
+    private static JsonArray Messages(string body) => JsonNode.Parse(body)!["messages"]!.AsArray();
+
+    private static async Task<string> AskAsync(ApiRunner runner, string question, string? instruction = null)
+    {
+        var text = new StringBuilder();
+        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Ask(question, Connection(), a => a(), chunk => text.Append(chunk), e => done.TrySetResult(e), instruction);
+        Assert.Null(await done.Task.WaitAsync(Deadline));
+        return text.ToString();
+    }
+
+    private static string Sse(string text) =>
+        $"data: {{\"choices\":[{{\"delta\":{{\"content\":{System.Text.Json.JsonSerializer.Serialize(text)}}}}}]}}\n\n";
+
+    private static MemoryStream Complete(string text) => new(Encoding.UTF8.GetBytes(Sse(text) + "data: [DONE]\n\n"));
+
+    private sealed class SseHandler(params Stream[] responses) : HttpMessageHandler
+    {
+        internal readonly List<string> Bodies = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            var response = responses[Bodies.Count];
+            Bodies.Add(body);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(response) };
+        }
+    }
+
+    private sealed class GatedSse(string first, string last) : MemoryStream(Encoding.UTF8.GetBytes(Sse(first) + Sse(last) + "data: [DONE]\n\n"))
+    {
+        private readonly int _firstLength = Encoding.UTF8.GetByteCount(Sse(first));
+        internal readonly TaskCompletionSource Waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position < _firstLength)
+                return await base.ReadAsync(buffer[..Math.Min(buffer.Length, _firstLength - (int)Position)], cancellationToken);
+
+            Waiting.TrySetResult();
+            try { await Release.Task.WaitAsync(cancellationToken); }
+            catch (OperationCanceledException)
+            {
+                Cancelled.TrySetResult();
+                throw;
+            }
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
     }
 }

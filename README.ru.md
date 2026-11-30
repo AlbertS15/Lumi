@@ -16,6 +16,12 @@
 | Горячая клавиша | **⌥ Ё** — клавиша слева от 1 (на английской раскладке `` ` ``) | **Alt+Ё** — клавиша слева от 1, на любой раскладке | **Ctrl+Пробел** (Alt+Ё в GNOME и KDE занят системой) |
 | Код только этой системы | ветка [`macos`](https://github.com/AlbertS15/Lumi/tree/macos) | ветка [`windows`](https://github.com/AlbertS15/Lumi/tree/windows) | папка [`linux/`](linux) в `main` |
 
+### Быстрый старт
+
+1. Скачайте готовый пакет для своей системы: `Lumi-macOS.dmg`, установщик или портативный `.exe` для Windows, либо `.deb`, `.rpm` или AppImage под архитектуру Linux. Исходники для установки не нужны.
+2. Запустите Lumi. При первом запуске SmartScreen на Windows или Gatekeeper на macOS может предупредить об издателе. Прежде чем продолжить, проверьте, что файл скачан с официальной страницы Releases.
+3. Вызовите строку глобальной клавишей **⌥+Ё** на macOS, **Alt+Ё** на Windows (клавиша слева от 1) или **Ctrl+Пробел** на Linux.
+
 Горячую клавишу можно поменять в стартовом окне Lumi: «Изменить» под клавишами.
 
 Интерфейс на пяти языках: English, Русский, Deutsch, Español, Français (по умолчанию — как в системе).
@@ -26,10 +32,12 @@
 
 - **Поиск** программ и файлов: на Mac — по индексу Spotlight, на Windows — по меню «Пуск» и Windows Search. Lumi сама понимает, что вы ввели: поиск или вопрос.
 - **Ответы прямо в строке**: печатаются по ходу, уточняющие вопросы продолжают разговор.
-- **Подписки без API-ключей** — через официальные программы самих сервисов:
+- **CLI-провайдеры** для ваших аккаунтов и настроенных моделей:
   - Claude — [Claude Code](https://claude.com/claude-code) (`claude`), модели Haiku, Sonnet, Opus, Fable;
   - ChatGPT Plus — [Codex CLI](https://github.com/openai/codex) (`codex login`);
-  - Gemini — [Gemini CLI](https://github.com/google-gemini/gemini-cli) (вход через Google; 3.1 Pro, 3.8 Flash, 3.1 Flash-Lite).
+  - Gemini — [Gemini CLI](https://github.com/google-gemini/gemini-cli) (вход через Google; 3.1 Pro, 3.8 Flash, 3.1 Flash-Lite);
+  - OpenCode — [OpenCode CLI](https://opencode.ai/) (`opencode`, Windows и Linux, модель по умолчанию из CLI).
+- **Роли и Markdown** (Windows и Linux): выберите роль рядом с моделью. Выбор действует со следующего запроса. Кнопка «Копировать Markdown» помещает запрос, контекст и ответ в буфер обмена.
 - **Спросить в ChatGPT** (⇧⌘↩ / Ctrl+Shift+Enter) — открывает chatgpt.com с вашим вопросом.
 - **Любой OpenAI-совместимый сервис**: OpenRouter, OpenAI, DeepSeek, Groq, Mistral, YandexGPT, GigaChat.
 - **Локальные модели** через Ollama и LM Studio — бесплатно, без интернета, работают в любой стране.
@@ -93,6 +101,8 @@ chmod +x Lumi-x86_64.AppImage
 
 **Сборка из исходников.** Нужен .NET 8 SDK: `./linux/package.sh` собирает `dist/Lumi-x86_64.AppImage` (на ARM-машине или с `LUMI_ARCH=arm64` — `dist/Lumi-aarch64.AppImage`). Код: `linux/Lumi/` (Avalonia, .NET 8), общий с `windows/Lumi/` в части ИИ, настроек и строк.
 
+**Lumi OS (эксперимент)** — отдельный проект. Для работы Lumi он не нужен. [AlbertS15/Lumi-OS](https://github.com/AlbertS15/Lumi-OS)
+
 ## Клавиши
 
 | Клавиша | Действие |
@@ -107,9 +117,10 @@ chmod +x Lumi-x86_64.AppImage
 
 ## Для разработчиков
 
-- `main` — основная ветка с кодом обеих версий. Все изменения вносятся сюда.
-- `macos` и `windows` — только код своей системы. Их автоматически пересобирает GitHub Actions при каждом изменении `main`, вручную их не меняют.
+- `main` — единый монорепозиторий: `Sources/` для macOS, `windows/` для Windows и `linux/` для Linux.
+- GitHub Actions пересобирает ветки `macos` и `windows` из `main`. Для приложения Android есть ветка `android`.
 - `strings/strings.json` — тексты интерфейса на всех языках. После правки: `python3 strings/generate.py` — пересоздаёт `Sources/Strings.swift` и `windows/Lumi/Strings.cs`.
+- Чтобы добавить или переопределить роль, закройте Lumi и откройте `settings.json` в `%APPDATA%\Lumi` (Windows) или `~/.config/Lumi` (Linux). В массив `RolePresets` добавьте объект с полями `Id`, `Name` и `Instruction`. Для переопределения укажите существующий ID: `default`, `code-review`, `fix-refactor`, `concise` или `translate`.
 
 **Выпуск версии.** Написать заметку `release-notes/vX.Y.Z.html` (по-русски, HTML Telegram: `<b>`, `<i>`, `<a>`, `<code>`, до ~3900 символов), затем:
 

@@ -24,6 +24,7 @@
     <!-- Shared with the Windows app: models, AI runners, settings, strings. -->
     <Compile Include="../../windows/Lumi/Runners.cs" Link="Shared/Runners.cs" />
     <Compile Include="../../windows/Lumi/Settings.cs" Link="Shared/Settings.cs" />
+    <Compile Include="../../windows/Lumi/AnswerActions.cs" Link="Shared/AnswerActions.cs" />
     <Compile Include="../../windows/Lumi/Strings.cs" Link="Shared/Strings.cs" />
     <Compile Include="../../windows/Lumi/LumiModels.cs" Link="Shared/LumiModels.cs" />
     <Compile Include="../../windows/Lumi/Library.cs" Link="Shared/Library.cs" />

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading.Tasks;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -20,12 +21,15 @@ public sealed class LauncherWindow : Window
     private readonly ApiRunner _api = new();
     private readonly GeminiRunner _gemini = new();
     private readonly CodexRunner _codex = new();
+    private readonly OpenCodeRunner _openCode = new();
     private readonly FilesRunner _files = new();
 
     private readonly TextBox _input = new();
     private readonly TextBlock _placeholder;
     private readonly MascotView _mascot = new();
     private readonly Button _modelButton = new();
+    private readonly Button _roleButton = new();
+    private readonly Button _copyMarkdown = new();
     private readonly StackPanel _results = new();
     private readonly ScrollViewer _resultsScroll;
     private readonly TextBox _answer = new();
@@ -45,6 +49,10 @@ public sealed class LauncherWindow : Window
     private int _requestId;
     private bool _hasAnswer;
     private bool _isAnswering;
+    private AnswerContext? _answerContext;
+    private IReadOnlyList<string> _answerSources = Array.Empty<string>();
+    private bool _answerComplete;
+    private int _copyVersion;
     /// The answer on screen came from the person's files; follow-ups go there too.
     private bool _filesMode;
     private DateTime _hiddenAt = DateTime.MinValue;
@@ -83,14 +91,25 @@ public sealed class LauncherWindow : Window
         _modelButton.Cursor = Cursors.Hand;
         _modelButton.Click += (_, _) => ShowModelMenu();
 
+        _roleButton.Padding = new Thickness(10, 3, 10, 3);
+        _roleButton.Margin = new Thickness(6, 0, 0, 0);
+        _roleButton.BorderThickness = new Thickness(0);
+        _roleButton.FontSize = 12;
+        _roleButton.MaxWidth = 145;
+        _roleButton.VerticalAlignment = VerticalAlignment.Center;
+        _roleButton.Cursor = Cursors.Hand;
+        _roleButton.Click += (_, _) => ShowRoleMenu();
+
         var inputGrid = new Grid();
         inputGrid.Children.Add(_placeholder);
         inputGrid.Children.Add(_input);
 
         var top = new DockPanel { Height = 58, Margin = new Thickness(18, 0, 14, 0) };
         DockPanel.SetDock(_mascot, Dock.Left);
+        DockPanel.SetDock(_roleButton, Dock.Right);
         DockPanel.SetDock(_modelButton, Dock.Right);
         top.Children.Add(_mascot);
+        top.Children.Add(_roleButton);
         top.Children.Add(_modelButton);
         top.Children.Add(inputGrid);
         _modelButton.VerticalAlignment = VerticalAlignment.Center;
@@ -134,7 +153,15 @@ public sealed class LauncherWindow : Window
             Visibility = Visibility.Collapsed,
         };
         _footer = Theme.Label("", 11);
-        _footer.Margin = new Thickness(18, 0, 18, 10);
+        _footer.VerticalAlignment = VerticalAlignment.Center;
+        _copyMarkdown.Visibility = Visibility.Collapsed;
+        _copyMarkdown.Padding = new Thickness(8, 3, 8, 3);
+        _copyMarkdown.FontSize = 11;
+        _copyMarkdown.Click += async (_, _) => await CopyMarkdownAsync();
+        var answerActions = new DockPanel { Margin = new Thickness(18, 0, 18, 10) };
+        DockPanel.SetDock(_copyMarkdown, Dock.Right);
+        answerActions.Children.Add(_copyMarkdown);
+        answerActions.Children.Add(_footer);
         _footer.Visibility = Visibility.Collapsed;
 
         var stack = new StackPanel();
@@ -142,7 +169,7 @@ public sealed class LauncherWindow : Window
         stack.Children.Add(_divider);
         stack.Children.Add(_resultsScroll);
         stack.Children.Add(_answerScroll);
-        stack.Children.Add(_footer);
+        stack.Children.Add(answerActions);
 
         Content = new Border
         {
@@ -180,6 +207,12 @@ public sealed class LauncherWindow : Window
         _modelButton.Content = Settings.Shared.ChoiceTitle;
         _modelButton.Background = Theme.Card;
         _modelButton.Foreground = Theme.Text;
+        _roleButton.Background = Theme.Card;
+        _roleButton.Foreground = Theme.Text;
+        _copyMarkdown.Background = Theme.Card;
+        _copyMarkdown.Foreground = Theme.Text;
+        _copyMarkdown.Content = AnswerText.Copy;
+        RefreshRole();
         _footer.Text = _isAnswering ? S.HintStop : S.HintDone("Ctrl+C");
         RenderResults();
     }
@@ -231,6 +264,7 @@ public sealed class LauncherWindow : Window
         _api.Reset();
         _gemini.Reset();
         _codex.Reset();
+        _openCode.Reset();
         _files.Cancel();
         _hasAnswer = false;
         _isAnswering = false;
@@ -507,6 +541,7 @@ public sealed class LauncherWindow : Window
             _api.Cancel();
             _gemini.Cancel();
             _codex.Cancel();
+            _openCode.Cancel();
             _files.Cancel();
             SetAnswering(false);
         }
@@ -516,6 +551,7 @@ public sealed class LauncherWindow : Window
             _api.Reset();
             _gemini.Reset();
             _codex.Reset();
+            _openCode.Reset();
             _files.Cancel();
             _hasAnswer = false;
             _filesMode = false;
@@ -536,6 +572,10 @@ public sealed class LauncherWindow : Window
 
     private void ShowResultsMode()
     {
+        ++_copyVersion;
+        _answerContext = null;
+        _answerSources = Array.Empty<string>();
+        _copyMarkdown.Visibility = Visibility.Collapsed;
         _answerScroll.Visibility = Visibility.Collapsed;
         _footer.Visibility = Visibility.Collapsed;
         _placeholder.Text = S.SearchPlaceholder;
@@ -557,6 +597,7 @@ public sealed class LauncherWindow : Window
         _api.Reset();
         _gemini.Reset();
         _codex.Reset();
+        _openCode.Reset();
         Ask(_asked.Text, _filesMode);
     }
 
@@ -564,6 +605,16 @@ public sealed class LauncherWindow : Window
     {
         // The id of this question: callbacks that arrive after it is replaced or stopped are dropped.
         var requestId = ++_requestId;
+        ++_copyVersion;
+        var settings = Settings.Shared;
+        var role = settings.SelectedRole();
+        var connection = settings.Connection;
+        var model = files ? S.FilesSearching : connection == null ? settings.ChoiceTitle : $"{connection.Name} ({connection.Model})";
+        _answerContext = new AnswerContext(question, model, role);
+        _answerSources = Array.Empty<string>();
+        _answerComplete = false;
+        _copyMarkdown.Content = AnswerText.Copy;
+        _copyMarkdown.Visibility = Visibility.Collapsed;
         _hasAnswer = true;
         _filesMode = files;
         _sources.Children.Clear();
@@ -593,12 +644,14 @@ public sealed class LauncherWindow : Window
                 first = false;
             }
             _answer.Text += chunk;
+            if (!string.IsNullOrWhiteSpace(_answer.Text)) _copyMarkdown.Visibility = Visibility.Visible;
             _answerScroll.ScrollToEnd();
         }
         void OnDone(string? error)
         {
             if (requestId != _requestId) return;
             if (first) _answer.Text = "";
+            _answerComplete = error == null;
             SetAnswering(false);
             if (error != null)
             {
@@ -606,22 +659,26 @@ public sealed class LauncherWindow : Window
                 _error.Visibility = Visibility.Visible;
             }
         }
-        void OnSources(IReadOnlyList<string> paths, string model)
+        void OnSources(IReadOnlyList<string> paths, string sourceModel)
         {
             if (requestId != _requestId) return;
-            ShowSources(paths, model);
+            _answerSources = paths;
+            _answerContext = _answerContext! with { Model = sourceModel };
+            ShowSources(paths, sourceModel);
         }
 
         _claude.Cancel();
         _api.Cancel();
         _gemini.Cancel();
         _codex.Cancel();
+        _openCode.Cancel();
         _files.Cancel();
-        if (files) _files.Ask(question, Post, OnSources, OnText, OnDone);
-        else if (Settings.Shared.Connection is Connection c) _api.Ask(question, c, Post, OnText, OnDone);
-        else if (Settings.Shared.GeminiModel is GeminiModel g) _gemini.Ask(question, g, Post, OnText, OnDone);
-        else if (Settings.Shared.IsCodex) _codex.Ask(question, Post, OnText, OnDone);
-        else _claude.Ask(question, Post, OnText, OnDone);
+        if (files) _files.Ask(question, Post, OnSources, OnText, OnDone, role.Instruction);
+        else if (connection != null) _api.Ask(question, connection, Post, OnText, OnDone, role.Instruction);
+        else if (settings.GeminiModel is GeminiModel g) _gemini.Ask(question, g, Post, OnText, OnDone, role.Instruction);
+        else if (settings.IsCodex) _codex.Ask(question, Post, OnText, OnDone, role.Instruction);
+        else if (settings.IsOpenCode) _openCode.Ask(question, Post, OnText, OnDone, role.Instruction);
+        else _claude.Ask(question, Post, OnText, OnDone, role.Instruction);
     }
 
     /// The files an answer from "Ask my files" was drawn from, each opening on a click, and which local model answered.
@@ -657,6 +714,60 @@ public sealed class LauncherWindow : Window
         _filesNote.Visibility = Visibility.Visible;
     }
 
+    private async Task CopyMarkdownAsync()
+    {
+        if (_answerContext is not { } context || _answer.Text is not { } answer || string.IsNullOrWhiteSpace(answer)) return;
+        var copyVersion = ++_copyVersion;
+        var markdown = context.ToMarkdown(answer, _answerComplete, _answerSources);
+        string status;
+        try
+        {
+            Clipboard.SetText(markdown);
+            status = AnswerText.Copied;
+        }
+        catch (Exception)
+        {
+            status = AnswerText.CopyFailed;
+        }
+        if (copyVersion != _copyVersion) return;
+        _copyMarkdown.Content = status;
+        await Task.Delay(1500);
+        if (copyVersion == _copyVersion) _copyMarkdown.Content = AnswerText.Copy;
+    }
+
+    private void RefreshRole()
+    {
+        var role = Settings.Shared.SelectedRole();
+        _roleButton.Content = $"{AnswerText.Role} · {role.Name}";
+        _roleButton.ToolTip = role.Name;
+    }
+
+    private void ShowRoleMenu()
+    {
+        var settings = Settings.Shared;
+        var roles = settings.AvailableRoles();
+        var selected = settings.SelectedRole(roles);
+        var menu = new ContextMenu();
+        foreach (var role in roles)
+        {
+            var item = new MenuItem { Header = role.Name, IsCheckable = true, IsChecked = role.Id == selected.Id };
+            item.Click += (_, _) =>
+            {
+                try
+                {
+                    settings.SelectRole(role.Id);
+                    RefreshRole();
+                }
+                catch (System.IO.IOException) { }
+                catch (UnauthorizedAccessException) { }
+            };
+            menu.Items.Add(item);
+        }
+        menu.PlacementTarget = _roleButton;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
     // MARK: model menu
 
     private void ShowModelMenu()
@@ -685,6 +796,9 @@ public static class ModelMenu
         var codex = new MenuItem { Header = $"{S.CodexTitle} — {S.NoteCodex}", IsChecked = Settings.Shared.IsCodex };
         codex.Click += (_, _) => Settings.Shared.Select("codex:");
         menu.Items.Add(codex);
+        var openCode = new MenuItem { Header = $"{AnswerText.OpenCodeTitle} — {AnswerText.NoteOpenCode}", IsChecked = Settings.Shared.IsOpenCode };
+        openCode.Click += (_, _) => Settings.Shared.Select("opencode:");
+        menu.Items.Add(openCode);
         menu.Items.Add(new Separator());
         foreach (var m in GeminiModel.All)
         {
