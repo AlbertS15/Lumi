@@ -12,6 +12,8 @@
 
   <ItemGroup>
     <Compile Include="../Lumi/Library.cs" Link="Shared/Library.cs" />
+    <Compile Include="../Lumi/Rag/*.cs" Link="Shared/Rag/%(Filename)%(Extension)" />
+    <Compile Include="../../tests/Shared/RagTests.cs" Link="Shared/RagTests.cs" />
     <Compile Include="../Lumi/Strings.cs" Link="Shared/Strings.cs" />
     <Compile Include="../Lumi/LumiModels.cs" Link="Shared/LumiModels.cs" />
     <Compile Include="../Lumi/Settings.cs" Link="Shared/Settings.cs" />
