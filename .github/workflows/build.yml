@@ -226,7 +226,25 @@ jobs:
       - name: Install and run
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 bash -euxc '
-            apt-get update -qq
+            # archive.ubuntu.com:80 intermittently times out from runner docker networks.
+            # apt-get update can exit 0 even when every fetch failed (W: only), so also
+            # verify the downloaded index files, then fall back to an https mirror.
+            apt_update() {
+              apt-get update -qq || return 1
+              ls /var/lib/apt/lists/*InRelease >/dev/null 2>&1
+            }
+            ok=0
+            for i in 1 2 3; do
+              if apt_update; then ok=1; break; fi
+              sleep 15
+            done
+            if [ "$ok" != 1 ]; then
+              # noble ships deb822 sources (/etc/apt/sources.list.d/ubuntu.sources);
+              # map both legacy and deb822 URIs to a full https mirror.
+              find /etc/apt -name "*.sources" -o -name "sources.list" | xargs -r sed -i \
+                "s|http://archive.ubuntu.com/ubuntu|https://mirrors.edge.kernel.org/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://mirrors.edge.kernel.org/ubuntu|g"
+              apt_update
+            fi
             apt-get install -y -qq /dist/Lumi-*-amd64.deb
             test -x /usr/bin/lumi
             test -f /usr/share/applications/lumi.desktop
