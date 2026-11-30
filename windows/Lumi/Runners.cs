@@ -144,8 +144,14 @@ public sealed class ClaudeRunner
             return;
         }
         _process = p;
-        p.StandardInput.Write(question);
-        p.StandardInput.Close();
+        // Writing from a background task: a CLI that dies at once closes the pipe, and a big prompt
+        // would otherwise block the UI thread or throw on the write.
+        var stdin = p.StandardInput;
+        Task.Run(() =>
+        {
+            try { stdin.Write(question); stdin.Close(); }
+            catch { /* the CLI is gone; its exit reports the failure */ }
+        });
         p.ErrorDataReceived += (_, _) => { };
         p.BeginErrorReadLine();
 
@@ -162,21 +168,21 @@ public sealed class ClaudeRunner
                 if (type == "system" && obj?["session_id"] is JsonNode sid)
                 {
                     var id = (string?)sid;
-                    post(() => _sessionId = id);
+                    post(() => { if (_process == p) _sessionId = id; });
                 }
                 else if (type == "stream_event"
                          && (string?)obj?["event"]?["delta"]?["type"] == "text_delta"
                          && (string?)obj?["event"]?["delta"]?["text"] is string piece)
                 {
                     streamed = true;
-                    post(() => onText(piece));
+                    post(() => { if (_process != p) return; onText(piece); });
                 }
                 else if (type == "assistant" && obj?["message"]?["content"] is JsonArray content)
                 {
                     var text = string.Concat(content.Select(c => (string?)c?["text"] ?? ""));
                     if (obj?["error"] != null) error = text;
-                    else if (!streamed && text.Length > 0) post(() => onText(text));
-                    else if (streamed && text.Length > 0) post(() => onText("\n\n"));
+                    else if (!streamed && text.Length > 0) post(() => { if (_process != p) return; onText(text); });
+                    else if (streamed && text.Length > 0) post(() => { if (_process != p) return; onText("\n\n"); });
                 }
                 else if (type == "result" && (bool?)obj?["is_error"] == true && error == null)
                 {
@@ -206,6 +212,10 @@ public sealed class ApiRunner
     /// How long the stream may stay silent — before the headers or between tokens — before it counts as dead.
     /// Generous on purpose: an Ollama model that thinks before answering can be quiet for a while.
     private static readonly TimeSpan Stall = TimeSpan.FromSeconds(90);
+
+    /// A cold Ollama start loads the model into memory first, which can take minutes past the usual deadline.
+    private static TimeSpan StallFor(Connection c) =>
+        Ollama.IsOllama(c.BaseUrl) ? TimeSpan.FromMinutes(10) : Stall;
 
     private CancellationTokenSource? _cts;
     private readonly List<(string Role, string Content)> _history = new();
@@ -242,6 +252,7 @@ public sealed class ApiRunner
         Task.Run(async () =>
         {
             var reply = new StringBuilder();
+            var stallTime = StallFor(c);
             // A callback from a request that was stopped or replaced must not touch the bar or the history.
             bool Current() => !cts.IsCancellationRequested && _cts == cts;
             void Post(Action a) => post(() => { if (Current()) a(); });
@@ -259,7 +270,7 @@ public sealed class ApiRunner
                 var key = c.Key ?? "";
                 if (GigaChat.Handles(url))
                 {
-                    stall.CancelAfter(Stall);
+                    stall.CancelAfter(stallTime);
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await GigaChat.TokenAsync(c, key, stall.Token));
                 }
                 else if (key.Length > 0)
@@ -268,7 +279,7 @@ public sealed class ApiRunner
                 if (c.Model.StartsWith("gpt://"))
                     request.Headers.TryAddWithoutValidation("OpenAI-Project", c.Model.Substring(6).Split('/')[0]);
 
-                stall.CancelAfter(Stall);
+                stall.CancelAfter(stallTime);
                 using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token);
                 if (!response.IsSuccessStatusCode)
                 {
@@ -286,7 +297,7 @@ public sealed class ApiRunner
                 using var reader = new StreamReader(stream, Encoding.UTF8);
                 while (true)
                 {
-                    stall.CancelAfter(Stall);
+                    stall.CancelAfter(stallTime);
                     var line = await reader.ReadLineAsync(stall.Token);
                     if (line == null) break;
                     if (!line.StartsWith("data:")) continue;
@@ -499,8 +510,15 @@ public sealed class CodexRunner
             return;
         }
         _process = p;
-        p.StandardInput.Write(input.ToString());
-        p.StandardInput.Close();
+        // Writing from a background task: codex may exit at once (not logged in) and close the pipe,
+        // and the prompt carries the whole conversation, so a synchronous write would block the UI.
+        var payload = input.ToString();
+        var stdin = p.StandardInput;
+        Task.Run(() =>
+        {
+            try { stdin.Write(payload); stdin.Close(); }
+            catch { /* the CLI is gone; its exit reports the failure */ }
+        });
         p.ErrorDataReceived += (_, _) => { };
         p.BeginErrorReadLine();
 
@@ -520,7 +538,7 @@ public sealed class CodexRunner
                         if (string.IsNullOrEmpty(text)) break;
                         var piece = reply.Length == 0 ? text : "\n\n" + text;
                         reply.Append(piece);
-                        post(() => onText(piece));
+                        post(() => { if (_process != p) return; onText(piece); });
                         break;
                     case "turn.failed":
                         error = (obj?["error"] is JsonObject e ? (string?)e["message"] : null) ?? error;
@@ -539,10 +557,12 @@ public sealed class CodexRunner
                 var message = error ?? "";
                 if (new[] { "login", "logged in", "auth", "401", "unauthorized" }.Any(k => message.Contains(k, StringComparison.OrdinalIgnoreCase)))
                     onDone(S.ErrCodexLogin);
-                else if (error != null && full.Length == 0)
+                else if (error != null)
                     onDone(S.ErrCodex(error));
-                else if (p.ExitCode != 0 && full.Length == 0)
-                    onDone(S.ErrCodex("exit " + p.ExitCode));
+                else if (p.ExitCode != 0)
+                    onDone(S.ErrCodex("exit " + p.ExitCode)); // killed or crashed mid-answer: no truncated reply in the history
+                else if (full.Length == 0)
+                    onDone(S.ErrEmpty("Codex"));
                 else
                 {
                     _history.Add((question, full));
@@ -627,8 +647,15 @@ public sealed class GeminiRunner
             return;
         }
         _process = p;
-        p.StandardInput.Write(input.ToString());
-        p.StandardInput.Close();
+        // Writing from a background task: gemini may exit at once (not signed in) and close the pipe,
+        // and the prompt carries the whole conversation, so a synchronous write would block the UI.
+        var payload = input.ToString();
+        var stdin = p.StandardInput;
+        Task.Run(() =>
+        {
+            try { stdin.Write(payload); stdin.Close(); }
+            catch { /* the CLI is gone; its exit reports the failure */ }
+        });
         p.ErrorDataReceived += (_, _) => { };
         p.BeginErrorReadLine();
 
@@ -647,7 +674,7 @@ public sealed class GeminiRunner
                         var piece = (string?)obj?["content"];
                         if (string.IsNullOrEmpty(piece)) break;
                         reply.Append(piece);
-                        post(() => onText(piece));
+                        post(() => { if (_process != p) return; onText(piece); });
                         break;
                     case "error" when ((string?)obj?["severity"] == "error"):
                         error = (string?)obj?["message"];
@@ -668,8 +695,10 @@ public sealed class GeminiRunner
                     onDone(S.ErrGeminiLogin);
                 else if (error != null)
                     onDone(S.ErrGemini(error));
-                else if (p.ExitCode != 0 && full.Length == 0)
-                    onDone(S.ErrGemini("exit " + p.ExitCode));
+                else if (p.ExitCode != 0)
+                    onDone(S.ErrGemini("exit " + p.ExitCode)); // killed or crashed mid-answer: no truncated reply in the history
+                else if (full.Length == 0)
+                    onDone(S.ErrEmpty("Gemini"));
                 else
                 {
                     _history.Add((question, full));
