@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests for the parts of "Ask my files" that need no UI: chunking, ranking, the index file, text extraction. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Lumi.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Lumi/Library.cs" Link="Shared/Library.cs" />
+    <Compile Include="../Lumi/Rag/*.cs" Link="Shared/Rag/%(Filename)%(Extension)" />
+    <Compile Include="../../tests/Shared/RagTests.cs" Link="Shared/RagTests.cs" />
+    <Compile Include="../Lumi/Strings.cs" Link="Shared/Strings.cs" />
+    <Compile Include="../Lumi/LumiModels.cs" Link="Shared/LumiModels.cs" />
+    <Compile Include="../Lumi/Settings.cs" Link="Shared/Settings.cs" />
+    <Compile Include="../Lumi/AnswerActions.cs" Link="Shared/AnswerActions.cs" />
+    <Compile Include="../Lumi/Runners.cs" Link="Shared/Runners.cs" />
+    <Compile Include="../Lumi/FilesRunner.cs" Link="Shared/FilesRunner.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="PdfPig" Version="0.1.14" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+</Project>
