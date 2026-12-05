@@ -182,6 +182,7 @@ private let table: [String: [String]] = [
     "files_no_folders": ["No folders chosen for “Ask my files”. Add them in Lumi's settings.", "Для «Спросить по моим файлам» не выбраны папки. Добавьте их в настройках Lumi.", "Für „Meine Dateien fragen“ sind keine Ordner gewählt. Fügen Sie sie in Lumis Einstellungen hinzu.", "No hay carpetas elegidas para «Preguntar a mis archivos». Añádelas en los ajustes de Lumi.", "Aucun dossier choisi pour « Interroger mes fichiers ». Ajoutez-en dans les réglages de Lumi."],
     "files_still_indexing": ["Your files are still being indexed ({0} of {1}). Try again in a moment.", "Файлы ещё индексируются ({0} из {1}). Попробуйте чуть позже.", "Ihre Dateien werden noch indexiert ({0} von {1}). Versuchen Sie es gleich noch einmal.", "Tus archivos aún se están indexando ({0} de {1}). Inténtalo en un momento.", "Vos fichiers sont encore en cours d'indexation ({0} sur {1}). Réessayez dans un instant."],
     "files_empty": ["No text found in the chosen folders yet.", "В выбранных папках пока не найдено текста.", "In den gewählten Ordnern wurde noch kein Text gefunden.", "Aún no se ha encontrado texto en las carpetas elegidas.", "Aucun texte trouvé pour l'instant dans les dossiers choisis."],
+    "files_no_match": ["Nothing in your indexed files matches the question.", "В проиндексированных файлах нет ничего по этому вопросу.", "Nichts in Ihren indexierten Dateien passt zu dieser Frage.", "Nada en tus archivos indexados coincide con la pregunta.", "Rien dans vos fichiers indexés ne correspond à la question."],
     "files_no_chat_model": ["No local model to answer with. Install Lumi's offline model in the welcome window.", "Нет локальной модели для ответа. Установите офлайн-модель Lumi в окне приветствия.", "Kein lokales Modell zum Antworten. Installieren Sie Lumis Offline-Modell im Willkommensfenster.", "No hay un modelo local para responder. Instala el modelo sin conexión de Lumi en la ventana de bienvenida.", "Aucun modèle local pour répondre. Installez le modèle hors ligne de Lumi dans la fenêtre d'accueil."],
     "files_failed": ["Couldn't answer from your files: {0}", "Не удалось ответить по файлам: {0}", "Antwort aus Ihren Dateien nicht möglich: {0}", "No se pudo responder con tus archivos: {0}", "Impossible de répondre à partir de vos fichiers : {0}"],
     "action_volume": ["Set volume to {0}%", "Громкость {0}%", "Lautstärke auf {0} %", "Volumen al {0} %", "Volume à {0} %"],
@@ -373,6 +374,7 @@ enum S {
     static var filesNoFolders: String { format("files_no_folders", []) }
     static func filesStillIndexing(_ a0: String, _ a1: String) -> String { format("files_still_indexing", [a0, a1]) }
     static var filesEmpty: String { format("files_empty", []) }
+    static var filesNoMatch: String { format("files_no_match", []) }
     static var filesNoChatModel: String { format("files_no_chat_model", []) }
     static func filesFailed(_ a0: String) -> String { format("files_failed", [a0]) }
     static func actionVolume(_ a0: String) -> String { format("action_volume", [a0]) }

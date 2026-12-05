@@ -1128,6 +1128,13 @@
       "Aún no se ha encontrado texto en las carpetas elegidas.",
       "Aucun texte trouvé pour l'instant dans les dossiers choisis."
     ],
+    "files_no_match": [
+      "Nothing in your indexed files matches the question.",
+      "В проиндексированных файлах нет ничего по этому вопросу.",
+      "Nichts in Ihren indexierten Dateien passt zu dieser Frage.",
+      "Nada en tus archivos indexados coincide con la pregunta.",
+      "Rien dans vos fichiers indexés ne correspond à la question."
+    ],
     "files_no_chat_model": [
       "No local model to answer with. Install Lumi's offline model in the welcome window.",
       "Нет локальной модели для ответа. Установите офлайн-модель Lumi в окне приветствия.",
