@@ -53,7 +53,7 @@ public sealed class RagIndex
         Tokens.Matches(text.Normalize(NormalizationForm.FormC).ToLowerInvariant())
             .Select(match => match.Value).ToArray();
 
-    public IReadOnlyList<RagHit> Search(string query, int limit = 5)
+    public IReadOnlyList<RagHit> Search(string query, int limit = 5, Func<string, bool>? includesPath = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         if (limit == 0)
@@ -76,6 +76,7 @@ public sealed class RagIndex
         }
 
         return scores.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key)
+            .Where(pair => includesPath == null || includesPath(_documents[pair.Key].Chunk.Path))
             .Take(limit).Select(pair => new RagHit(_documents[pair.Key].Chunk, pair.Value)).ToArray();
     }
 

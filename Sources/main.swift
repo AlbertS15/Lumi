@@ -380,6 +380,38 @@ final class Settings: ObservableObject {
             RagStore.shared.update(folders: ragFolders)
         }
     }
+    /// Live knowledge-base status for the welcome window: a background refresh runs now.
+    @Published private(set) var ragIndexing = false
+    /// Per-file progress of that refresh.
+    @Published private(set) var ragIndexDone = 0
+    @Published private(set) var ragIndexTotal = 0
+    /// Shown for a moment after a refresh: the index is up to date with the disk.
+    @Published private(set) var ragIndexFresh = false
+    private var ragFreshReset: DispatchWorkItem?
+
+    /// Called by RagStore from the main queue. Start: a refresh began.
+    func ragIndexDidStart() {
+        ragFreshReset?.cancel()
+        ragIndexing = true
+        ragIndexDone = 0
+        ragIndexTotal = 0
+    }
+
+    func ragIndexProgress(done: Int, total: Int) {
+        ragIndexDone = done
+        ragIndexTotal = total
+    }
+
+    /// Finish: the refresh ended; the fresh note stays for a moment, then fades.
+    func ragIndexDidFinish() {
+        ragIndexing = false
+        ragIndexFresh = true
+        ragFreshReset?.cancel()
+        let reset = DispatchWorkItem { [weak self] in self?.ragIndexFresh = false }
+        ragFreshReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: reset)
+    }
+
     /// Cached roles and the config's modification stamp: roles.json is reread only when it changes.
     private var rolesCache: [RolePreset] = []
     private var rolesStamp: Date?
@@ -593,10 +625,12 @@ struct ModelPicker: View {
                 Text("\(S.codexTitle) — \(S.noteCodex)").tag(Choice.codex)
             }
             .pickerStyle(.inline)
-            Picker(S.opencodeSection, selection: $settings.choice) {
-                Text("\(S.opencodeTitle) — \(S.noteOpencode)").tag(Choice.opencode)
+            if opencodeEnabled {
+                Picker(S.opencodeSection, selection: $settings.choice) {
+                    Text("\(S.opencodeTitle) — \(S.noteOpencode)").tag(Choice.opencode)
+                }
+                .pickerStyle(.inline)
             }
-            .pickerStyle(.inline)
             Picker(S.geminiSection, selection: $settings.choice) {
                 ForEach(GeminiModel.allCases) { m in
                     Text("\(m.title) — \(m.note)").tag(Choice.gemini(m))
@@ -644,7 +678,9 @@ struct RagFoldersSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Image(systemName: "doc.text.magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "doc.text.magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .help(S.watchLive)
                 Text(S.ragSection)
                 Spacer()
                 Button {
@@ -671,6 +707,23 @@ struct RagFoldersSection: View {
                     .buttonStyle(.borderless)
                     .help(S.ragRemove)
                 }
+            }
+            // Live index status: a background refresh with per-file progress, then a
+            // short "up to date" note. Readable by VoiceOver as plain text.
+            if settings.ragIndexing {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(S.watchIndexing(String(settings.ragIndexDone), String(settings.ragIndexTotal)))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(S.watchIndexing(String(settings.ragIndexDone), String(settings.ragIndexTotal)))
+                    Spacer()
+                }
+            } else if settings.ragIndexFresh {
+                Label(S.watchUpdated, systemImage: "checkmark.circle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.lumi)
+                    .accessibilityLabel(S.watchUpdated)
             }
         }
         .font(.system(size: 13))
@@ -718,6 +771,12 @@ final class APIRunner {
         let base = c.baseURL.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: base + "/chat/completions") else {
             onDone(S.errBadUrl(c.name))
+            return
+        }
+        // The key must not travel over plain HTTP off this computer, whatever an old saved
+        // connection holds: HTTPS outside, loopback only for http.
+        guard Logic.isKeySafe(base) else {
+            onDone(S.errInsecure(c.name))
             return
         }
         // The question joins the history only with its answer, so a failed try never repeats in it.
@@ -841,8 +900,7 @@ enum GigaChat {
     private static let lock = NSLock()
 
     static func handles(_ url: URL) -> Bool {
-        let host = url.host ?? ""
-        return host.hasSuffix("giga.chat") || host.hasSuffix("sberbank.ru")
+        return Logic.isGigaChatHost(url.absoluteString)
     }
 
     static func token(for id: UUID, key: String) async throws -> String {
@@ -940,7 +998,7 @@ final class ClaudeRunner {
         process = nil
     }
 
-    func ask(_ question: String, role: String, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
+    func ask(_ question: String, role: String, web: Bool = false, onText: @escaping (String) -> Void, onDone: @escaping (String?) -> Void) {
         cancel()
         let id = requestId
         guard let binary = Self.binary else {
@@ -948,13 +1006,24 @@ final class ClaudeRunner {
             return
         }
 
+        // The question itself goes on stdin (below): not in argv, where any user on the
+        // machine could read it via `ps`, and no length limit.
         var args = [
-            "-p", question,
+            "-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--append-system-prompt", Self.systemPrompt + role,
-            "--tools", "WebSearch,WebFetch",
-            "--allowedTools", "WebSearch,WebFetch",
         ]
+        if web {
+            // Web access on an explicit command: the run may search and fetch, and only that.
+            // Verified on the CLI: the stream's system event then lists exactly WebSearch and WebFetch.
+            args += ["--strict-mcp-config", "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch"]
+        } else {
+            // An ordinary request runs with no tools at all: --tools "" removes every built-in
+            // tool and --strict-mcp-config ignores MCP servers from the person's own settings
+            // (both verified: the system event lists no tools at all); --disallowedTools keeps
+            // the web pair denied even on a CLI too old for --tools.
+            args += ["--strict-mcp-config", "--tools", "", "--disallowedTools", "WebSearch,WebFetch"]
+        }
         if case let .claude(model) = Settings.shared.choice, model != .auto { args += ["--model", model.rawValue] }
         if let id = sessionID { args += ["--resume", id] }
 
@@ -967,14 +1036,17 @@ final class ClaudeRunner {
         p.environment = env
 
         let out = Pipe()
+        let inPipe = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
+        p.standardInput = inPipe
 
         var buffer = Data()
         var streamed = false
         var error: String?
         var stdoutEOF = false
+        var stdinDone = false
+        var stdinError: String?
         var exitStatus: Int32?
         var exitKilled = false
         var finalized = false
@@ -1024,10 +1096,11 @@ final class ClaudeRunner {
             }
         }
 
-        // Reports the outcome once stdout is closed and the process is gone; a cancelled or
-        // replaced request fails the checks on the main actor and touches nothing.
+        // Reports the outcome once stdout is closed, the question was written to stdin and the
+        // process is gone; a cancelled or replaced request fails the checks on the main actor
+        // and touches nothing.
         func finalize() {
-            guard !finalized, stdoutEOF, exitStatus != nil else { return }
+            guard !finalized, stdoutEOF, stdinDone, exitStatus != nil else { return }
             finalized = true
             // The last line may lack '\n': drain the tail before judging the run.
             if !buffer.isEmpty {
@@ -1035,12 +1108,18 @@ final class ClaudeRunner {
                 buffer.removeAll()
             }
             let finalError = error
+            let finalStdinError = stdinError
             let killed = exitKilled
             let status = exitStatus!
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.requestId == id, self.process === liveP else { return }
                 self.process = nil
                 if killed { onDone(nil); return } // cancel is dropped by the guard above; an external kill ends the run quietly, partial text stays
+                if let e = finalStdinError, !streamed {
+                    // The question never reached the CLI.
+                    onDone(S.errStart(e))
+                    return
+                }
                 if let e = finalError, e.localizedCaseInsensitiveContains("authenticate") || e.localizedCaseInsensitiveContains("login") {
                     onDone(S.errNotLoggedIn)
                 } else if let e = finalError {
@@ -1087,6 +1166,26 @@ final class ClaudeRunner {
         } catch {
             handle.readabilityHandler = nil
             onDone(S.errStart(error.localizedDescription))
+            return
+        }
+        // Write on a background queue with a guaranteed close: a dead or cancelled CLI must not
+        // block the main thread (EPIPE). The outcome lands in the io state, not in onDone —
+        // finalize() is the single place that reports.
+        let inputData = Data(question.utf8)
+        DispatchQueue.global().async { [weak self] in
+            let writer = inPipe.fileHandleForWriting
+            var writeError: String?
+            defer { try? writer.close() }
+            do {
+                try writer.write(contentsOf: inputData)
+            } catch {
+                writeError = error.localizedDescription
+            }
+            self?.io.async { [weak self] in
+                stdinError = writeError
+                stdinDone = true
+                finalize()
+            }
         }
     }
 }
@@ -1498,6 +1597,15 @@ final class CodexRunner {
 
 // MARK: - OpenCode
 
+/// OpenCode ships disabled in the stable build: its CLI-level isolation (fresh HOME, scrubbed
+/// environment, permission deny-all) could not be confirmed end to end without a real provider
+/// login to run against. A nightly or developer build opts in with `-D LUMI_OPENCODE_ENABLED`.
+#if LUMI_OPENCODE_ENABLED
+let opencodeEnabled = true
+#else
+let opencodeEnabled = false
+#endif
+
 /// Runs OpenCode CLI (`opencode run --format json`) on the person's own provider login and streams the reply.
 /// Text arrives whole per part (not as deltas); follow-ups continue the run's session with -s, so no history is kept here.
 final class OpenCodeRunner {
@@ -1518,13 +1626,47 @@ final class OpenCodeRunner {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }()
 
-    /// An empty folder to run in, so OpenCode never reads or indexes the home folder.
-    private static let workFolder: URL = {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Lumi/opencode", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }()
+    private static let credentialVariables = [
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY",
+        "GEMINI_API_KEY", "MISTRAL_API_KEY", "DEEPSEEK_API_KEY", "GROQ_API_KEY", "XAI_API_KEY",
+        "OPENCODE_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    ]
+
+    private static func prepareLaunch(binary: String) throws -> (URL, [String: String]) {
+        let files = FileManager.default
+        let home = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                 appropriateFor: nil, create: true)
+            .appendingPathComponent("Lumi/opencode-chat", isDirectory: true)
+        let workFolder = home.appendingPathComponent("work", isDirectory: true)
+        try files.createDirectory(at: workFolder, withIntermediateDirectories: true,
+                                  attributes: [.posixPermissions: 0o700])
+
+        let inherited = ProcessInfo.processInfo.environment
+        var env: [String: String] = [:]
+        for name in credentialVariables + ["TMPDIR", "LANG", "LC_ALL"] {
+            env[name] = inherited[name]
+        }
+        env["HOME"] = home.path
+        env["XDG_CONFIG_HOME"] = home.appendingPathComponent("config").path
+        // Keep OpenCode's saved sign-in, model cache and sessions while using Lumi's own config.
+        let userHome = files.homeDirectoryForCurrentUser
+        let existingPaths = ["XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache"]
+        for (name, relativePath) in existingPaths {
+            let configured = inherited[name] ?? ""
+            env[name] = configured.hasPrefix("/") ? configured : userHome.appendingPathComponent(relativePath).path
+        }
+        let nodeDir = (binary as NSString).deletingLastPathComponent
+        env["PATH"] = "\(nodeDir):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
+        env["OPENCODE_DISABLE_CLAUDE_CODE"] = "1"
+        env["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
+        env["OPENCODE_DISABLE_SHARE"] = "1"
+        env["OPENCODE_CONFIG_CONTENT"] = #"{"share":"disabled"}"#
+        // Apply the permission policy after the CLI merges its config sources.
+        env["OPENCODE_PERMISSION"] = #"{"*":"deny","read":"deny","external_directory":"deny"}"#
+        return (workFolder, env)
+    }
 
     func reset() {
         cancel()
@@ -1545,30 +1687,38 @@ final class OpenCodeRunner {
             return
         }
 
-        var args = [
-            "run", "--format", "json",
-            ClaudeRunner.systemPrompt + role + " Do not run commands or read files; just answer. " + question,
-        ]
+        // The question goes on stdin (below), like the Windows runner: not in argv,
+        // where any user on the machine could read it via `ps`. Verified on the CLI:
+        // `opencode run --format json` with no positional message reads the prompt from stdin.
+        var args = ["--pure", "run", "--format", "json", "--agent", "build"]
         if let sid = sessionID { args += ["-s", sid] }
 
+        let workFolder: URL
+        let environment: [String: String]
+        do {
+            (workFolder, environment) = try Self.prepareLaunch(binary: binary)
+        } catch {
+            onDone(S.errOpencode(error.localizedDescription))
+            return
+        }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: binary)
         p.arguments = args
-        p.currentDirectoryURL = Self.workFolder
-        var env = ProcessInfo.processInfo.environment
-        let nodeDir = (binary as NSString).deletingLastPathComponent
-        env["PATH"] = "\(nodeDir):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        p.environment = env
+        p.currentDirectoryURL = workFolder
+        p.environment = environment
 
         let out = Pipe()
+        let inPipe = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
+        p.standardInput = inPipe
 
         var buffer = Data()
         var reply = ""
         var error: String?
         var stdoutEOF = false
+        var stdinDone = false
+        var stdinError: String?
         var exitStatus: Int32?
         var exitKilled = false
         var finalized = false
@@ -1603,10 +1753,11 @@ final class OpenCodeRunner {
             }
         }
 
-        // Reports the outcome once stdout is closed and the process is gone; a cancelled or
-        // replaced request fails the checks on the main actor and touches nothing.
+        // Reports the outcome once stdout is closed, the question was written to stdin and the
+        // process is gone; a cancelled or replaced request fails the checks on the main actor
+        // and touches nothing.
         func finalize() {
-            guard !finalized, stdoutEOF, exitStatus != nil else { return }
+            guard !finalized, stdoutEOF, stdinDone, exitStatus != nil else { return }
             finalized = true
             // The last line may lack '\n': drain the tail before judging the run.
             if !buffer.isEmpty {
@@ -1615,12 +1766,18 @@ final class OpenCodeRunner {
             }
             let finalError = error
             let finalReply = reply
+            let finalStdinError = stdinError
             let killed = exitKilled
             let status = exitStatus!
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.requestId == id, self.process === liveP else { return }
                 self.process = nil
                 if killed { onDone(nil); return } // cancel is dropped by the guard above; an external kill ends the run quietly, partial text stays
+                if let e = finalStdinError, finalReply.isEmpty {
+                    // The question never reached the CLI.
+                    onDone(S.errStart(e))
+                    return
+                }
                 let text = finalError ?? ""
                 if ["auth", "login", "credential", "provider", "api key"].contains(where: { text.localizedCaseInsensitiveContains($0) }) {
                     onDone(S.errOpencodeLogin)
@@ -1671,6 +1828,26 @@ final class OpenCodeRunner {
         } catch {
             handle.readabilityHandler = nil
             onDone(S.errOpencode(error.localizedDescription))
+            return
+        }
+        // The question (with the role instruction) goes on stdin, on a background queue with a
+        // guaranteed close: a dead or cancelled CLI must not block the main thread (EPIPE).
+        // The outcome lands in the io state — finalize() is the single place that reports.
+        let prompt = ClaudeRunner.systemPrompt + role + " Do not run commands or read files; just answer.\n\n" + question
+        DispatchQueue.global().async { [weak self] in
+            let writer = inPipe.fileHandleForWriting
+            var writeError: String?
+            defer { try? writer.close() }
+            do {
+                try writer.write(contentsOf: Data(prompt.utf8))
+            } catch {
+                writeError = error.localizedDescription
+            }
+            self?.io.async { [weak self] in
+                stdinError = writeError
+                stdinDone = true
+                finalize()
+            }
         }
     }
 }
@@ -1682,6 +1859,16 @@ enum Row: Equatable {
     case chatGPT
     case action(ActionRow)
     case hit(Hit)
+
+    /// What VoiceOver reads for the row: its name first, then the note.
+    var accessibilityName: String {
+        switch self {
+        case .ask: return S.askRow(Settings.shared.title(of: Settings.shared.choice))
+        case .chatGPT: return S.askChatgpt + ", " + S.chatgptNote
+        case let .action(a): return a.title + ", " + a.subtitle
+        case let .hit(h): return h.name + ", " + (h.isApp ? S.application : h.subtitle)
+        }
+    }
 }
 
 /// Opens chatgpt.com with the question filled in: it runs in the browser on the person's own ChatGPT login.
@@ -1695,6 +1882,7 @@ func openInChatGPT(_ question: String) {
 final class LauncherModel: ObservableObject {
     @Published var query = "" {
         didSet {
+            if query != capturedText { capturedFrom = nil }
             guard query != oldValue else { return }
             if answer != nil, !isAnswering {
                 // Typing after an answer starts a follow-up, keep it visible until Enter.
@@ -1723,6 +1911,12 @@ final class LauncherModel: ObservableObject {
     /// True for a moment after a copy, for the confirmation in the footer.
     @Published var copied = false
     private var copiedReset: DispatchWorkItem?
+    /// The app the captured text was taken from, shown until the text changes.
+    @Published var capturedFrom: String?
+    private var capturedText: String?
+    /// Web tools (WebSearch, WebFetch) for the Claude CLI: off for every ordinary request,
+    /// on only after an explicit command (⌘⇧W or the globe button) and never saved.
+    @Published var webAccess = false
 
     /// Shows the "Copied" confirmation, then takes it back.
     func flashCopied() {
@@ -1791,10 +1985,52 @@ final class LauncherModel: ObservableObject {
 
     func looksLikeQuestion(_ text: String) -> Bool { Logic.looksLikeQuestion(text) }
 
+    /// ⌘⇧A: takes the selected text of the frontmost app as the draft question, on an explicit
+    /// command only — nothing is read or filled in when the bar merely opens. AX can answer
+    /// slowly on a busy app, so the grab never touches the main thread.
+    func captureSelection() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let text = SelectedText.grab() else {
+                DispatchQueue.main.async { NSSound.beep() } // no rights or no selection
+                return
+            }
+            // The panel is non-activating, so the frontmost app is still the one the text came from.
+            let app = NSWorkspace.shared.frontmostApplication?.localizedName
+            DispatchQueue.main.async {
+                guard let self, self.panelShowsDraft else { return }
+                self.capturedText = text
+                self.capturedFrom = app
+                if self.answer == nil { self.selection = 0 } // lands on the ask row
+                self.query = text
+            }
+        }
+    }
+
+    /// The draft is editable only while the bar shows the search, not an answer.
+    private var panelShowsDraft: Bool { answer == nil }
+
     func move(_ delta: Int) {
         let count = rows.count
         guard count > 0 else { return }
         selection = (selection + delta + count) % count
+        announceSelection()
+    }
+
+    /// VoiceOver reads the row the selection landed on: the arrows are handled outside the
+    /// list, so nothing else announces it.
+    private func announceSelection() {
+        guard NSWorkspace.shared.isVoiceOverEnabled, rows.indices.contains(selection) else { return }
+        guard let window = NSApp.keyWindow else { return }
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+                             userInfo: [.announcement: rows[selection].accessibilityName])
+    }
+
+    /// VoiceOver reads a short note when the request ends: "answer ready" or the error text,
+    /// so a streaming answer never ends silently.
+    private func announceAnswerEnd(_ message: String) {
+        guard NSWorkspace.shared.isVoiceOverEnabled, let window = NSApp.keyWindow else { return }
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+                             userInfo: [.announcement: message])
     }
 
     func activate(forceAsk: Bool = false, reveal: Bool = false) {
@@ -1848,6 +2084,8 @@ final class LauncherModel: ObservableObject {
             guard let self, self.isAnswering else { return }
             self.isAnswering = false
             self.answerError = error
+            // VoiceOver hears the end of the answer or the error; sighted users see the footer hint change.
+            self.announceAnswerEnd(error ?? S.answerDone)
         }
         // The role snapshot at ask time: a role switched mid-answer applies to the next request only.
         let role = Settings.shared.rolePrompt
@@ -1890,9 +2128,15 @@ final class LauncherModel: ObservableObject {
         } else if Settings.shared.choice == .codex {
             codex.ask(question, role: role, onText: onText, onDone: onDone)
         } else if Settings.shared.choice == .opencode {
-            opencode.ask(question, role: role, onText: onText, onDone: onDone)
+            if opencodeEnabled {
+                opencode.ask(question, role: role, onText: onText, onDone: onDone)
+            } else {
+                // OpenCode is disabled in this build: say so and let the person pick another
+                // model — the saved choice stays and is never switched silently.
+                onDone(S.errOpencodeDisabled)
+            }
         } else {
-            claude.ask(question, role: role, onText: onText, onDone: onDone)
+            claude.ask(question, role: role, web: webAccess, onText: onText, onDone: onDone)
         }
     }
 
@@ -1917,6 +2161,8 @@ final class LauncherModel: ObservableObject {
             codex.reset()
             opencode.reset()
             query = ""
+            capturedText = nil
+            capturedFrom = nil
         } else if !query.isEmpty {
             query = ""
             hits = []
@@ -1957,12 +2203,15 @@ final class LauncherModel: ObservableObject {
         wasStopped = false
         copied = false
         ragSources = []
+        webAccess = false // web tools need an explicit command again after the long pause
         claude.reset()
         api.reset()
         gemini.reset()
         codex.reset()
         opencode.reset()
         query = ""
+        capturedText = nil
+        capturedFrom = nil
         hits = []
         actions = []
         selection = 0
@@ -2084,10 +2333,34 @@ struct LauncherView: View {
                 if model.isAnswering {
                     ProgressView().controlSize(.small)
                 }
+                // Web tools for the next Claude request, off until pressed (or ⌘⇧W).
+                Button {
+                    model.webAccess.toggle()
+                } label: {
+                    Image(systemName: model.webAccess ? "globe" : "globe.slash")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(model.webAccess ? Color.lumi : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(model.webAccess ? S.webOn : S.webOff)
+                .accessibilityLabel(model.webAccess ? S.webOn : S.webOff)
                 ModelPicker(isCompact: true)
             }
             .padding(.horizontal, 18)
             .frame(height: 58)
+
+            // Where an explicitly captured text came from (⌘⇧A).
+            if model.answer == nil, let from = model.capturedFrom {
+                Divider()
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.on.doc").font(.system(size: 11))
+                    Text(S.capturedFrom(from)).font(.system(size: 11))
+                    Spacer()
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
+            }
 
             if model.answer != nil {
                 Divider()
@@ -2114,7 +2387,10 @@ struct ResultsView: View {
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(Array(model.rows.enumerated()), id: \.offset) { index, row in
-                        RowView(row: row, query: model.query, isSelected: index == model.selection)
+                        RowView(row: row, query: model.query, isSelected: index == model.selection) {
+                            model.selection = index
+                            model.activate()
+                        }
                             .id(index)
                             .contentShape(Rectangle())
                             .onTapGesture {
@@ -2136,6 +2412,10 @@ struct RowView: View {
     let row: Row
     let query: String
     let isSelected: Bool
+    /// What the row does when activated: selects it and runs it. Wired as an accessibility
+    /// action, because a bare tap gesture leaves the row button without a press action —
+    /// VoiceOver could hear the row but could not open it (verified in the AX tree).
+    var onActivate: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 10) {
@@ -2197,6 +2477,11 @@ struct RowView: View {
                 .fill(isSelected ? Color.accentColor.opacity(0.85) : Color.clear)
         )
         .foregroundStyle(isSelected ? Color.white : Color.primary)
+        // One element per row, named for VoiceOver, acting as a button; the chosen row is announced.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.accessibilityName)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction(.default) { onActivate() }
     }
 }
 
@@ -2450,6 +2735,12 @@ final class LauncherPanel: NSPanel {
                 return true
             }
             return false
+        case kVK_ANSI_A where cmd && event.modifierFlags.contains(.shift):
+            model.captureSelection() // ⌘⇧A: take the selected text, on an explicit command
+            return true
+        case kVK_ANSI_W where cmd && event.modifierFlags.contains(.shift):
+            model.webAccess.toggle() // ⌘⇧W: web tools for the next Claude request
+            return true
         case kVK_ANSI_C where cmd && model.answer != nil && model.query.isEmpty:
             if let editor = firstResponder as? NSTextView, editor.selectedRange().length > 0 { return false }
             if event.modifierFlags.contains(.shift) {
@@ -2879,7 +3170,7 @@ final class ConnectionForm: ObservableObject {
 
     var isValid: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty
-            && URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.scheme?.hasPrefix("http") == true
+            && Logic.isKeySafe(baseURL.trimmingCharacters(in: .whitespaces))
             && !model.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
@@ -3378,6 +3669,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
+    /// The file watcher must not outlive the UI: the FSEvents stream and the sweep
+    /// timer stop before the process goes away.
+    func applicationWillTerminate(_ notification: Notification) {
+        RagStore.shared.shutdown()
+    }
+
     private static func launchedAsLoginItem() -> Bool {
         guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
         return event.eventID == kAEOpenApplication
@@ -3429,8 +3726,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add("\(S.codexTitle) — \(S.noteCodex)", .codex)
         menu.addItem(.separator())
-        add("\(S.opencodeTitle) — \(S.noteOpencode)", .opencode)
-        menu.addItem(.separator())
+        if opencodeEnabled {
+            add("\(S.opencodeTitle) — \(S.noteOpencode)", .opencode)
+            menu.addItem(.separator())
+        }
         for m in GeminiModel.allCases { add("\(m.title) — \(m.note)", .gemini(m)) }
         if !settings.connections.isEmpty {
             menu.addItem(.separator())
@@ -3683,17 +3982,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showPanel() {
         // A fresh start after a few minutes away, like Spotlight; a quick reopen keeps the answer.
         if Date().timeIntervalSince(hiddenAt) > 300 { model.resetIfStale() }
-        // A selection made before summoning the bar becomes the draft question.
-        // AX can answer slowly on a busy app — it never touches the main thread.
-        if model.query.isEmpty, model.answer == nil {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let text = SelectedText.grab() else { return }
-                DispatchQueue.main.async {
-                    guard let self, self.panel.isVisible, self.model.query.isEmpty, self.model.answer == nil else { return }
-                    self.model.query = text
-                }
-            }
-        }
         resized()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)

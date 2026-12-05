@@ -19,12 +19,15 @@ public static class LibraryHost
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lumi", "library", "rag-index.bin"));
     internal static OllamaRagReranker Reranker { get; } = new(Index);
     private static readonly object RefreshGate = new();
-    private static volatile string[]? _folders;
-    private sealed record IndexStatus(RagSnapshot? Snapshot, string? Error);
-
-    private static volatile IndexStatus? _status;
+    private static volatile string[] _folders = Array.Empty<string>();
+    private static volatile RagSnapshot? _snapshot;
+    private static volatile string? _refreshError;
+    private static bool _started;
+    private static bool _refreshPending;
+    private static bool _refreshRunning;
 
     public static event Action? Changed;
+    internal static event Action? FoldersRemoved;
 
     public static void Start()
     {
@@ -35,45 +38,109 @@ public static class LibraryHost
 
     private static void Apply()
     {
-        var folders = Settings.Shared.LibraryFolders.ToArray();
-        if (_folders is { } current && current.SequenceEqual(folders, LibraryIndex.PathComparer))
+        var folders = Settings.Shared.LibraryFolders.Where(folder => !string.IsNullOrWhiteSpace(folder))
+            .Select(FolderPrefix).OfType<string>().Distinct(LibraryIndex.PathComparer).ToArray();
+        if (_started && _folders.SequenceEqual(folders, LibraryIndex.PathComparer))
             return;
 
+        var previous = _folders;
+        _started = true;
+        if (previous.Length == 0 && folders.Length > 0) _snapshot = null;
         _folders = folders;
+        _refreshError = null;
         RefreshInBackground();
+        if (previous.Except(folders, LibraryIndex.PathComparer).Any()) FoldersRemoved?.Invoke();
     }
 
-    private static void RefreshInBackground() => _ = Task.Run(() =>
-    {
-        try { RefreshIndex(); }
-        catch (Exception) { /* RefreshIndex reports the error in the settings UI. */ }
-    });
-
-    internal static RagSnapshot RefreshIndex(CancellationToken cancellationToken = default)
+    private static string? FolderPrefix(string folder)
     {
         try
         {
-            lock (RefreshGate)
-            {
-                while (true)
-                {
-                    var folders = _folders ?? Array.Empty<string>();
-                    var snapshot = Index.Refresh(folders, cancellationToken);
-                    if (!ReferenceEquals(folders, _folders ?? Array.Empty<string>()))
-                        continue;
-
-                    _status = new IndexStatus(snapshot, null);
-                    return snapshot;
-                }
-            }
+            var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+            return Path.EndsInDirectorySeparator(path) ? path : path + Path.DirectorySeparatorChar;
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            _status = new IndexStatus(null, e.Message);
-            throw;
+            return null;
         }
-        finally { Changed?.Invoke(); }
     }
+
+    private static bool Includes(string[] folders, string path) =>
+        folders.Any(folder => path.StartsWith(folder,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+
+    private static void RefreshInBackground()
+    {
+        lock (RefreshGate)
+        {
+            _refreshPending = true;
+            if (_refreshRunning) return;
+            _refreshRunning = true;
+        }
+
+        _ = Task.Run(() =>
+        {
+            while (true)
+            {
+                lock (RefreshGate)
+                {
+                    if (!_refreshPending)
+                    {
+                        _refreshRunning = false;
+                        return;
+                    }
+                    _refreshPending = false;
+                }
+
+                var folders = _folders;
+                try
+                {
+                    if (_snapshot == null && folders.Length > 0 &&
+                        Index.LoadSnapshot(path => Includes(folders, path)) is { FileCount: > 0 } saved &&
+                        ReferenceEquals(folders, _folders))
+                    {
+                        _snapshot = saved;
+                        Changed?.Invoke();
+                    }
+
+                    var snapshot = Index.Refresh(folders);
+                    if (ReferenceEquals(folders, _folders))
+                    {
+                        _snapshot = snapshot;
+                        _refreshError = null;
+                    }
+                }
+                catch (Exception e)
+                {
+                    if (ReferenceEquals(folders, _folders)) _refreshError = e.Message;
+                }
+                Changed?.Invoke();
+            }
+        });
+    }
+
+    internal static IReadOnlyList<RagHit>? SearchReadyIndex(string question)
+    {
+        var snapshot = _snapshot;
+        var folders = _folders;
+        return snapshot == null ? null : SearchFolders(snapshot.Index, question, folders);
+    }
+
+    internal static IReadOnlyList<RagHit> SearchFolders(RagIndex index, string question, string[] folderPrefixes)
+    {
+        var available = new Dictionary<string, bool>(LibraryIndex.PathComparer);
+        return index.Search(question, 20, path =>
+        {
+            if (!available.TryGetValue(path, out var exists))
+                available[path] = exists = Includes(folderPrefixes, path) && File.Exists(path);
+            return exists;
+        });
+    }
+
+    internal static bool IsCurrentSource(RagHit hit) =>
+        Includes(_folders, hit.Chunk.Path) && File.Exists(hit.Chunk.Path);
+    internal static string? RefreshError => _refreshError;
+    internal static bool HasIndexedChunks => _snapshot is { ChunkCount: > 0 };
 
     public static bool IsEnabled => Settings.Shared.LibraryFolders.Count > 0;
 
@@ -100,9 +167,8 @@ public static class LibraryHost
         get
         {
             if (!IsEnabled) return S.FilesStatusOff;
-            var status = _status;
-            if (status?.Error is { } error) return S.FilesStatusError(error);
-            if (status?.Snapshot is not { } snapshot) return S.FilesStatusIndexing("0", "0");
+            if (_refreshError is { } error) return S.FilesStatusError(error);
+            if (_snapshot is not { } snapshot) return AnswerText.FilesIndexPending;
 
             var counts = S.FilesStatusReady(snapshot.FileCount.ToString(), snapshot.ChunkCount.ToString());
             return snapshot.SkippedCount == 0 ? counts :
@@ -151,11 +217,18 @@ public sealed class FilesRunner
                     return;
                 }
 
-                var snapshot = context == null ? LibraryHost.RefreshIndex(token) : null;
-                var hits = snapshot != null ? snapshot.Index.Search(question, 20) : RagContext.Find(question, context!, selection);
+                var hits = context == null
+                    ? LibraryHost.SearchReadyIndex(question)
+                    : RagContext.Find(question, context, selection);
+                if (hits == null)
+                {
+                    Post(() => onDone(LibraryHost.RefreshError is { } error
+                        ? S.FilesStatusError(error) : AnswerText.FilesIndexPending));
+                    return;
+                }
                 if (hits.Count == 0)
                 {
-                    Post(() => onDone((snapshot?.ChunkCount ?? 0) == 0 ? S.FilesEmpty : S.FilesNoMatch));
+                    Post(() => onDone(context == null && LibraryHost.HasIndexedChunks ? S.FilesNoMatch : S.FilesEmpty));
                     return;
                 }
 
@@ -174,9 +247,16 @@ public sealed class FilesRunner
                     return;
                 }
 
-                if (snapshot != null && models.Any(item => !item.Remote && item.Is(OllamaRagReranker.DefaultModel)))
+                if (context == null && models.Any(item => !item.Remote && item.Is(OllamaRagReranker.DefaultModel)))
                     hits = await LibraryHost.Reranker.RerankAsync(question, hits, token);
+                // A folder can be removed while Ollama is loading or reranking the candidates.
+                if (context == null) hits = hits.Where(LibraryHost.IsCurrentSource).ToArray();
                 hits = hits.Take(5).ToArray();
+                if (hits.Count == 0)
+                {
+                    Post(() => onDone(S.FilesNoMatch));
+                    return;
+                }
                 Post(() => onSources(hits, model));
 
                 var prompt = RagPrompt.Build(question, hits);

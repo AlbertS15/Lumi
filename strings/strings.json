@@ -71,6 +71,13 @@
       "↩ seguir · reintentar   {0} copiar respuesta   esc atrás",
       "↩ relancer · réessayer   {0} copier la réponse   esc retour"
     ],
+    "answer_done": [
+      "Answer ready.",
+      "Ответ готов.",
+      "Antwort ist fertig.",
+      "Respuesta lista.",
+      "Réponse prête."
+    ],
     "welcome_subtitle": [
       "Search your computer and ask AI in one bar",
       "Поиск по компьютеру и ответы ИИ в одной строке",
@@ -778,6 +785,13 @@
       "OpenCode devolvió un error: {0}",
       "OpenCode a renvoyé une erreur : {0}"
     ],
+    "err_opencode_disabled": [
+      "OpenCode is unavailable in this build. Pick another model in the model menu.",
+      "OpenCode недоступен в этой сборке. Выберите другую модель в меню моделей.",
+      "OpenCode ist in diesem Build nicht verfügbar. Wählen Sie im Modellmenü ein anderes Modell.",
+      "OpenCode no está disponible en esta compilación. Elige otro modelo en el menú de modelos.",
+      "OpenCode est indisponible dans cette build. Choisissez un autre modèle dans le menu des modèles."
+    ],
     "quit_app": [
       "Quit Lumi",
       "Выйти из Lumi",
@@ -1225,6 +1239,55 @@
       "Entfernen",
       "Quitar",
       "Retirer"
+    ],
+    "captured_from": [
+      "Text taken from {0}",
+      "Текст взят из {0}",
+      "Text aus {0} übernommen",
+      "Texto tomado de {0}",
+      "Texte pris de {0}"
+    ],
+    "web_on": [
+      "Web access on: the model may search the internet",
+      "Веб-доступ включён: модель может искать в интернете",
+      "Webzugriff an: das Modell darf im Internet suchen",
+      "Acceso web activado: el modelo puede buscar en internet",
+      "Accès web activé : le modèle peut chercher sur internet"
+    ],
+    "web_off": [
+      "Web access off (⌘⇧W turns it on)",
+      "Веб-доступ выключен (⌘⇧W — включить)",
+      "Webzugriff aus (⌘⇧W zum Einschalten)",
+      "Acceso web desactivado (⌘⇧W para activarlo)",
+      "Accès web désactivé (⌘⇧W pour l'activer)"
+    ],
+    "err_insecure": [
+      "“{0}” uses plain HTTP — the key would travel unencrypted. Use an https:// address; plain HTTP is allowed only on this computer (localhost, 127.0.0.1).",
+      "«{0}» работает по обычному HTTP — ключ уйдёт в сеть без шифрования. Используйте адрес https://; обычный HTTP разрешён только на этом компьютере (localhost, 127.0.0.1).",
+      "„{0}“ nutzt einfaches HTTP – der Schlüssel würde unverschlüsselt gesendet. Verwenden Sie eine https://-Adresse; einfaches HTTP ist nur auf diesem Computer erlaubt (localhost, 127.0.0.1).",
+      "«{0}» usa HTTP sin cifrar: la clave viajaría sin protección. Usa una dirección https://; HTTP sin cifrar solo se permite en este ordenador (localhost, 127.0.0.1).",
+      "« {0} » utilise du HTTP simple — la clé voyagerait sans chiffrement. Utilisez une adresse https:// ; le HTTP simple n'est permis que sur cet ordinateur (localhost, 127.0.0.1)."
+    ],
+    "watch_indexing": [
+      "Indexing {0} of {1}…",
+      "Индексирую {0} из {1}…",
+      "Indexiere {0} von {1}…",
+      "Indexando {0} de {1}…",
+      "Indexation : {0} sur {1}…"
+    ],
+    "watch_updated": [
+      "Index updated",
+      "Индекс обновлён",
+      "Index aktualisiert",
+      "Índice actualizado",
+      "Index mis à jour"
+    ],
+    "watch_live": [
+      "Live index: file changes are picked up automatically",
+      "Живой индекс: изменения файлов подхватываются автоматически",
+      "Live-Index: Dateiänderungen werden automatisch übernommen",
+      "Índice en vivo: los cambios de archivos se detectan automáticamente",
+      "Index en direct : les modifications de fichiers sont prises en compte automatiquement"
     ]
   },
   "question_words": {

@@ -12,11 +12,13 @@ import Foundation
 
 /// One contiguous piece of one file. `startLine`/`endLine` are real 1-based line
 /// numbers of the source file — no length-based estimation anywhere.
-struct RagChunk: Hashable {
+struct RagChunk: Hashable, PathedChunk {
     let path: String
     let startLine: Int
     let endLine: Int
     let text: String
+
+    var indexPath: String { path }
 
     /// [file:startLine-endLine]; path separators normalized to `/`, CR/LF stripped.
     var citation: String {
@@ -216,12 +218,9 @@ final class RagIndex {
 // MARK: - File collection
 
 enum RagFiles {
-    static let allowedExtensions: Set<String> = ["md", "txt", "cs", "swift", "py", "json"]
-    /// Skipped anywhere in the tree. Superset of the C# side (which skips hidden
-    /// and system entries via EnumerationOptions): the dot-prefix rule covers
-    /// .git/.venv/.claude, the rest is the usual build output.
-    static let skippedDirectories: Set<String> = ["node_modules", "bin", "obj", "dist", "build", "__pycache__"]
-    static let maxFileBytes = 20 * 1024 * 1024
+    /// The canonical rules live in Logic.IndexRules (they are what tests check);
+    /// this walk only wires them to FileManager.
+    static let maxFileBytes = IndexRules.maxFileBytes
 
     /// Recursively collects text files under `roots`. Synchronous — call it from
     /// a background queue (RagService does).
@@ -240,8 +239,7 @@ enum RagFiles {
                 errorHandler: { _, _ in true }) // keep walking past unreadable entries
             while let any = enumerator?.nextObject() {
                 guard let url = any as? URL else { continue }
-                let name = url.lastPathComponent
-                if name.hasPrefix(".") || skippedDirectories.contains(name) {
+                if IndexRules.isSkippedEntry(url.lastPathComponent) {
                     enumerator?.skipDescendants()
                     continue
                 }
@@ -261,10 +259,9 @@ enum RagFiles {
     /// Reads one file with the collect() rules (extension, size, encodings);
     /// nil when it is not a readable supported text file.
     static func read(_ path: String) -> String? {
-        let ext = (path as NSString).pathExtension.lowercased()
-        guard allowedExtensions.contains(ext) else { return nil }
+        guard IndexRules.isIndexableFile(path) else { return nil }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attrs[.size] as? Int, size <= maxFileBytes else { return nil }
+              let size = attrs[.size] as? Int, size <= IndexRules.maxFileBytes else { return nil }
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
         // UTF-8 with or without BOM; anything undecodable is skipped (the C# side
         // falls back to Windows-1251, which has no Foundation equivalent).
@@ -275,41 +272,14 @@ enum RagFiles {
     }
 
     /// Walks `roots` and returns (path, size) for candidate files without reading
-    /// their contents — for incremental reindexing. Same extension, hidden-directory
-    /// and junk-directory rules as collect().
+    /// their contents — for incremental reindexing. Same rules as collect(),
+    /// delegated to Logic.walkFiles.
     static func enumerate(roots: [String]) -> [(path: String, size: Int)] {
-        let fm = FileManager.default
-        var seen = Set<String>()
-        var out: [(String, Int)] = []
-        func add(_ path: String) {
-            guard !seen.contains(path) else { return }
-            seen.insert(path)
-            let ext = (path as NSString).pathExtension.lowercased()
-            guard allowedExtensions.contains(ext) else { return }
-            guard let attrs = try? fm.attributesOfItem(atPath: path),
-                  let size = attrs[.size] as? Int, size <= maxFileBytes else { return }
-            out.append((path, size))
+        Logic.walkFiles(roots: roots).compactMap { path in
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                  let size = attrs[.size] as? Int else { return nil }
+            return (path, size)
         }
-        for root in roots {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: root, isDirectory: &isDir) else { continue }
-            if !isDir.boolValue { add(root); continue }
-            let enumerator = fm.enumerator(
-                at: URL(fileURLWithPath: root),
-                includingPropertiesForKeys: nil,
-                options: [],
-                errorHandler: { _, _ in true })
-            while let any = enumerator?.nextObject() {
-                guard let url = any as? URL else { continue }
-                let name = url.lastPathComponent
-                if name.hasPrefix(".") || skippedDirectories.contains(name) {
-                    enumerator?.skipDescendants()
-                    continue
-                }
-                add(url.path)
-            }
-        }
-        return out
     }
 
     /// UTF-8 (with or without BOM) or UTF-16 with a BOM; nil otherwise.

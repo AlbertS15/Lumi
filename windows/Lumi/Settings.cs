@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -51,8 +52,7 @@ public sealed record GeminiModel(string Id, string Title)
     };
 }
 
-/// A model on any OpenAI-compatible service. On Windows the key is stored encrypted for this user (DPAPI); on Linux
-/// it sits in the settings file, which only its owner can read.
+/// A model on any OpenAI-compatible service. Windows uses DPAPI and Linux uses Secret Service.
 public sealed class Connection
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -60,16 +60,40 @@ public sealed class Connection
     public string BaseUrl { get; set; } = "";
     public string Model { get; set; } = "";
     public string ProtectedKey { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool KeyInSecretStore { get; set; }
+
+    internal static bool TryGetApiBaseUri(string? address, out Uri uri)
+    {
+        if (Uri.TryCreate(address?.Trim(), UriKind.Absolute, out var parsed) && parsed.Host.Length > 0
+            && (parsed.Scheme == Uri.UriSchemeHttps
+                || (parsed.Scheme == Uri.UriSchemeHttp && IsLoopbackHost(parsed))))
+        {
+            uri = parsed;
+            return true;
+        }
+        uri = null!;
+        return false;
+    }
+
+    private static bool IsLoopbackHost(Uri uri) =>
+        uri.IdnHost.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+        || (IPAddress.TryParse(uri.IdnHost, out var ip)
+            && IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip));
 
     private const string PlainPrefix = "plain:";
+    private string? _transientKey;
+
+    internal string? LegacyKey => ProtectedKey?.StartsWith(PlainPrefix, StringComparison.Ordinal) == true
+        ? ProtectedKey[PlainPrefix.Length..] : null;
 
     [JsonIgnore]
     public string? Key
     {
         get
         {
+            if (!OperatingSystem.IsWindows()) return _transientKey ?? LegacyKey;
             if (string.IsNullOrEmpty(ProtectedKey)) return null;
-            if (!OperatingSystem.IsWindows()) return ProtectedKey.StartsWith(PlainPrefix) ? ProtectedKey[PlainPrefix.Length..] : null;
             try
             {
                 var bytes = ProtectedData.Unprotect(Convert.FromBase64String(ProtectedKey), null, DataProtectionScope.CurrentUser);
@@ -82,9 +106,14 @@ public sealed class Connection
         }
         set
         {
-            ProtectedKey = string.IsNullOrEmpty(value) ? ""
-                : !OperatingSystem.IsWindows() ? PlainPrefix + value
-                : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
+            if (!OperatingSystem.IsWindows())
+            {
+                _transientKey = string.IsNullOrEmpty(value) ? null : value;
+                ProtectedKey = "";
+                return;
+            }
+            ProtectedKey = string.IsNullOrEmpty(value) ? "" :
+                Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
         }
     }
 }
@@ -245,7 +274,7 @@ public sealed class Settings
         {
             using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                // On Linux the file holds the API keys, so only its owner may read it — before any byte lands.
+                // Legacy settings may still contain keys until Secret Service migration succeeds.
                 if (!OperatingSystem.IsWindows())
                     File.SetUnixFileMode(stream.SafeFileHandle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 using var writer = new StreamWriter(stream);
@@ -279,6 +308,9 @@ public sealed class Settings
     [JsonIgnore]
     public bool IsOpenCode => Choice == "opencode:";
 
+    [JsonIgnore]
+    internal bool UsesClaude => Connection == null && GeminiModel == null && !IsCodex && !IsOpenCode;
+
     /// The Gemini model when the choice is "gemini:<id>", else null.
     [JsonIgnore]
     public GeminiModel? GeminiModel =>
@@ -292,9 +324,19 @@ public sealed class Settings
 
     public void Add(Connection c)
     {
+        if (!Lumi.Connection.TryGetApiBaseUri(c.BaseUrl, out _))
+            throw new ArgumentException(AnswerText.ApiAddressRequirement, nameof(c));
+        var previousChoice = Choice;
         Connections.Add(c);
         Choice = "custom:" + c.Id;
-        Save();
+        try { WriteSettings(FilePath); }
+        catch
+        {
+            Connections.Remove(c);
+            Choice = previousChoice;
+            throw;
+        }
+        Changed?.Invoke();
     }
 
     public void Remove(Connection c)

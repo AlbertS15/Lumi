@@ -12,6 +12,7 @@
     <Product>Lumi</Product>
     <Description>Spotlight-style launcher for Linux: open apps, ask Claude or any OpenAI-compatible model</Description>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);LUMI_LINUX</DefineConstants>
     <!-- The shared files call Windows APIs behind OperatingSystem.IsWindows() checks. -->
     <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
@@ -34,9 +35,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="11.3.22" />
-    <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22" />
+    <!-- Avalonia 12 provides the AT-SPI backend used by Orca on the X11 platform. -->
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
     <PackageReference Include="PdfPig" Version="0.1.14" />

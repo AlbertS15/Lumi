@@ -497,7 +497,9 @@ public sealed class ConnectionDialog : Window
         stack.Children.Add(sub);
         stack.Children.Add(Field(S.Service, _preset));
         stack.Children.Add(Field(S.Name, _name));
-        stack.Children.Add(Field(S.Address, _url));
+        var addressHint = Theme.Label(AnswerText.ApiAddressRequirement, 11, Theme.Secondary);
+        addressHint.TextWrapping = TextWrapping.Wrap;
+        stack.Children.Add(Field(S.Address, _url, addressHint));
         stack.Children.Add(Field(S.Model, _model, _modelHint));
         stack.Children.Add(Field(S.ApiKey, _key, _keyHint));
         stack.Children.Add(_ollamaHelp);
@@ -725,12 +727,14 @@ public sealed class ConnectionDialog : Window
     private void Validate()
     {
         _save.IsEnabled = _name.Text.Trim().Length > 0
-            && Uri.TryCreate(_url.Text.Trim(), UriKind.Absolute, out var uri) && uri.Scheme.StartsWith("http")
+            && Connection.TryGetApiBaseUri(_url.Text, out _)
             && _model.Text.Trim().Length > 0;
     }
 
     private void Save()
     {
+        Validate();
+        if (!_save.IsEnabled) return;
         Result = new Connection { Name = _name.Text.Trim(), BaseUrl = _url.Text.Trim(), Model = _model.Text.Trim() };
         Result.Key = _key.Password.Trim();
         DialogResult = true;

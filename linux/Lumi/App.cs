@@ -135,6 +135,7 @@ public sealed class App : Application
 
         if (Program.StartedForToggle) _launcher.ShowBar();
         else if (Settings.Shared.ShowWelcomeOnLaunch && !Program.IsStartup) ShowWelcome();
+        Dispatcher.UIThread.Post(_welcome.MigrateKeys);
         Log.Write("started");
         base.OnFrameworkInitializationCompleted();
     }
@@ -172,7 +173,7 @@ public sealed class App : Application
         var models = new NativeMenuItem(S.Model) { Menu = ModelMenu.Native(() => ShowWelcome(addConnection: true)) };
         menu.Add(models);
         var login = Item(S.MenuLaunchAtLogin, () => Settings.LaunchesAtLogin = !Settings.LaunchesAtLogin);
-        login.ToggleType = NativeMenuItemToggleType.CheckBox;
+        login.ToggleType = MenuItemToggleType.CheckBox;
         login.IsChecked = Settings.LaunchesAtLogin;
         menu.Add(login);
         menu.Add(new NativeMenuItemSeparator());
@@ -249,7 +250,7 @@ public static class ModelMenu
                 continue;
             }
             var item = App.Item(title, () => Settings.Shared.Select(choice));
-            item.ToggleType = NativeMenuItemToggleType.Radio;
+            item.ToggleType = MenuItemToggleType.Radio;
             item.IsChecked = Settings.Shared.Choice == choice;
             menu.Add(item);
         }

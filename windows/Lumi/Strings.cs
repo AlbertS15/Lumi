@@ -42,6 +42,7 @@ public static class S
         ["thinking"] = new[] { "Thinking…", "Думает…", "Denkt nach…", "Pensando…", "Réflexion…" },
         ["hint_stop"] = new[] { "esc — stop", "esc — остановить", "esc — anhalten", "esc — detener", "esc — arrêter" },
         ["hint_done"] = new[] { "↩ follow up · retry   {0} copy answer   esc back", "↩ уточнить · повторить   {0} копировать ответ   esc назад", "↩ nachfragen · wiederholen   {0} Antwort kopieren   esc zurück", "↩ seguir · reintentar   {0} copiar respuesta   esc atrás", "↩ relancer · réessayer   {0} copier la réponse   esc retour" },
+        ["answer_done"] = new[] { "Answer ready.", "Ответ готов.", "Antwort ist fertig.", "Respuesta lista.", "Réponse prête." },
         ["welcome_subtitle"] = new[] { "Search your computer and ask AI in one bar", "Поиск по компьютеру и ответы ИИ в одной строке", "Computer durchsuchen und KI fragen in einer Leiste", "Busca en tu ordenador y pregunta a la IA en una barra", "Cherchez sur votre ordinateur et interrogez l'IA dans une barre" },
         ["hotkey_hint"] = new[] { "— open the bar from anywhere", "— открыть строку из любого места", "— Leiste überall öffnen", "— abrir la barra desde cualquier lugar", "— ouvrir la barre depuis n'importe où" },
         ["hotkey_change"] = new[] { "Change", "Изменить", "Ändern", "Cambiar", "Modifier" },
@@ -63,9 +64,6 @@ public static class S
         ["role_fix_refactor"] = new[] { "Fix & Refactor", "Исправить и отрефакторить", "Korrigieren & Refactoren", "Arreglar y refactorizar", "Corriger et refactorer" },
         ["role_concise"] = new[] { "Concise", "Кратко", "Knapp", "Conciso", "Concis" },
         ["role_translate"] = new[] { "Translate", "Перевод", "Übersetzen", "Traducir", "Traduire" },
-        ["rag_section"] = new[] { "Knowledge folders", "База знаний", "Wissens-Ordner", "Carpetas de conocimiento", "Dossiers de connaissances" },
-        ["rag_add"] = new[] { "Add folder…", "Добавить папку…", "Ordner hinzufügen …", "Añadir carpeta…", "Ajouter un dossier…" },
-        ["rag_remove"] = new[] { "Remove", "Убрать", "Entfernen", "Quitar", "Retirer" },
         ["auth_checking"] = new[] { "Checking Claude…", "Проверяю Claude…", "Claude wird geprüft…", "Comprobando Claude…", "Vérification de Claude…" },
         ["auth_ok"] = new[] { "Claude connected", "Claude подключён", "Claude verbunden", "Claude conectado", "Claude connecté" },
         ["auth_signed_out"] = new[] { "Claude: sign-in needed", "Claude: нужен вход", "Claude: Anmeldung nötig", "Claude: inicia sesión", "Claude : connexion requise" },
@@ -146,6 +144,7 @@ public static class S
         ["err_no_opencode"] = new[] { "OpenCode CLI not found. Install it: `brew install sst/tap/opencode` (or `curl -fsSL https://opencode.ai/install | bash`).", "OpenCode CLI не найден. Установите его: `brew install sst/tap/opencode` (или `curl -fsSL https://opencode.ai/install | bash`).", "OpenCode-CLI nicht gefunden. Installieren: `brew install sst/tap/opencode` (oder `curl -fsSL https://opencode.ai/install | bash`).", "No se encontró OpenCode CLI. Instálalo: `brew install sst/tap/opencode` (o `curl -fsSL https://opencode.ai/install | bash`).", "OpenCode CLI introuvable. Installez-le : `brew install sst/tap/opencode` (ou `curl -fsSL https://opencode.ai/install | bash`)." },
         ["err_opencode_login"] = new[] { "OpenCode has no provider. Run `opencode auth login` in a terminal and add one.", "У OpenCode нет провайдера. Выполните `opencode auth login` в терминале и добавьте его.", "OpenCode hat keinen Anbieter. Führen Sie `opencode auth login` im Terminal aus und fügen Sie einen hinzu.", "OpenCode no tiene proveedor. Ejecuta `opencode auth login` en la terminal y añade uno.", "OpenCode n'a aucun fournisseur. Lancez `opencode auth login` dans un terminal et ajoutez-en un." },
         ["err_opencode"] = new[] { "OpenCode returned an error: {0}", "OpenCode вернул ошибку: {0}", "OpenCode meldete einen Fehler: {0}", "OpenCode devolvió un error: {0}", "OpenCode a renvoyé une erreur : {0}" },
+        ["err_opencode_disabled"] = new[] { "OpenCode is unavailable in this build. Pick another model in the model menu.", "OpenCode недоступен в этой сборке. Выберите другую модель в меню моделей.", "OpenCode ist in diesem Build nicht verfügbar. Wählen Sie im Modellmenü ein anderes Modell.", "OpenCode no está disponible en esta compilación. Elige otro modelo en el menú de modelos.", "OpenCode est indisponible dans cette build. Choisissez un autre modèle dans le menu des modèles." },
         ["quit_app"] = new[] { "Quit Lumi", "Выйти из Lumi", "Lumi beenden", "Salir de Lumi", "Quitter Lumi" },
         ["uninstall"] = new[] { "Uninstall Lumi…", "Удалить Lumi…", "Lumi deinstallieren…", "Desinstalar Lumi…", "Désinstaller Lumi…" },
         ["uninstall_title"] = new[] { "Uninstall Lumi?", "Удалить Lumi?", "Lumi deinstallieren?", "¿Desinstalar Lumi?", "Désinstaller Lumi ?" },
@@ -207,6 +206,16 @@ public static class S
         ["action_window"] = new[] { "Switch to this window", "Перейти в это окно", "Zu diesem Fenster wechseln", "Ir a esta ventana", "Aller à cette fenêtre" },
         ["action_note"] = new[] { "System action", "Действие системы", "Systemaktion", "Acción del sistema", "Action système" },
         ["action_hint"] = new[] { "↩ run", "↩ выполнить", "↩ ausführen", "↩ ejecutar", "↩ exécuter" },
+        ["rag_section"] = new[] { "Knowledge folders", "База знаний", "Wissens-Ordner", "Carpetas de conocimiento", "Dossiers de connaissances" },
+        ["rag_add"] = new[] { "Add folder…", "Добавить папку…", "Ordner hinzufügen …", "Añadir carpeta…", "Ajouter un dossier…" },
+        ["rag_remove"] = new[] { "Remove", "Убрать", "Entfernen", "Quitar", "Retirer" },
+        ["captured_from"] = new[] { "Text taken from {0}", "Текст взят из {0}", "Text aus {0} übernommen", "Texto tomado de {0}", "Texte pris de {0}" },
+        ["web_on"] = new[] { "Web access on: the model may search the internet", "Веб-доступ включён: модель может искать в интернете", "Webzugriff an: das Modell darf im Internet suchen", "Acceso web activado: el modelo puede buscar en internet", "Accès web activé : le modèle peut chercher sur internet" },
+        ["web_off"] = new[] { "Web access off (⌘⇧W turns it on)", "Веб-доступ выключен (⌘⇧W — включить)", "Webzugriff aus (⌘⇧W zum Einschalten)", "Acceso web desactivado (⌘⇧W para activarlo)", "Accès web désactivé (⌘⇧W pour l'activer)" },
+        ["err_insecure"] = new[] { "“{0}” uses plain HTTP — the key would travel unencrypted. Use an https:// address; plain HTTP is allowed only on this computer (localhost, 127.0.0.1).", "«{0}» работает по обычному HTTP — ключ уйдёт в сеть без шифрования. Используйте адрес https://; обычный HTTP разрешён только на этом компьютере (localhost, 127.0.0.1).", "„{0}“ nutzt einfaches HTTP – der Schlüssel würde unverschlüsselt gesendet. Verwenden Sie eine https://-Adresse; einfaches HTTP ist nur auf diesem Computer erlaubt (localhost, 127.0.0.1).", "«{0}» usa HTTP sin cifrar: la clave viajaría sin protección. Usa una dirección https://; HTTP sin cifrar solo se permite en este ordenador (localhost, 127.0.0.1).", "« {0} » utilise du HTTP simple — la clé voyagerait sans chiffrement. Utilisez une adresse https:// ; le HTTP simple n'est permis que sur cet ordinateur (localhost, 127.0.0.1)." },
+        ["watch_indexing"] = new[] { "Indexing {0} of {1}…", "Индексирую {0} из {1}…", "Indexiere {0} von {1}…", "Indexando {0} de {1}…", "Indexation : {0} sur {1}…" },
+        ["watch_updated"] = new[] { "Index updated", "Индекс обновлён", "Index aktualisiert", "Índice actualizado", "Index mis à jour" },
+        ["watch_live"] = new[] { "Live index: file changes are picked up automatically", "Живой индекс: изменения файлов подхватываются автоматически", "Live-Index: Dateiänderungen werden automatisch übernommen", "Índice en vivo: los cambios de archivos se detectan automáticamente", "Index en direct : les modifications de fichiers sont prises en compte automatiquement" },
     };
 
     private static string F(string key, params string[] args)
@@ -223,6 +232,7 @@ public static class S
     public static string Thinking => F("thinking");
     public static string HintStop => F("hint_stop");
     public static string HintDone(string a0) => F("hint_done", a0);
+    public static string AnswerDone => F("answer_done");
     public static string WelcomeSubtitle => F("welcome_subtitle");
     public static string HotkeyHint => F("hotkey_hint");
     public static string HotkeyChange => F("hotkey_change");
@@ -244,9 +254,6 @@ public static class S
     public static string RoleFixRefactor => F("role_fix_refactor");
     public static string RoleConcise => F("role_concise");
     public static string RoleTranslate => F("role_translate");
-    public static string RagSection => F("rag_section");
-    public static string RagAdd => F("rag_add");
-    public static string RagRemove => F("rag_remove");
     public static string AuthChecking => F("auth_checking");
     public static string AuthOk => F("auth_ok");
     public static string AuthSignedOut => F("auth_signed_out");
@@ -327,6 +334,7 @@ public static class S
     public static string ErrNoOpencode => F("err_no_opencode");
     public static string ErrOpencodeLogin => F("err_opencode_login");
     public static string ErrOpencode(string a0) => F("err_opencode", a0);
+    public static string ErrOpencodeDisabled => F("err_opencode_disabled");
     public static string QuitApp => F("quit_app");
     public static string Uninstall => F("uninstall");
     public static string UninstallTitle => F("uninstall_title");
@@ -358,8 +366,7 @@ public static class S
     public static string Experimental => F("experimental");
     public static string FilesRowNote => F("files_row_note");
     public static string FilesPrivacy => F("files_privacy");
-    public static string FilesFormats =>
-        F("files_formats").Replace(".md,", ".md, .cs, .swift, .py, .json,");
+    public static string FilesFormats => F("files_formats");
     public static string FilesAddFolder => F("files_add_folder");
     public static string FilesRemoveFolder => F("files_remove_folder");
     public static string FilesStatusOff => F("files_status_off");
@@ -375,11 +382,6 @@ public static class S
     public static string FilesAnswerNote(string a0) => F("files_answer_note", a0);
     public static string FilesNoFolders => F("files_no_folders");
     public static string FilesStillIndexing(string a0, string a1) => F("files_still_indexing", a0, a1);
-    public static string FilesNoMatch => AnswerText.Localize(
-        "No matching excerpts in the chosen folders.", "В выбранных папках нет подходящих фрагментов.",
-        "Keine passenden Textstellen in den ausgewählten Ordnern.",
-        "No hay fragmentos coincidentes en las carpetas elegidas.",
-        "Aucun extrait correspondant dans les dossiers choisis.");
     public static string FilesEmpty => F("files_empty");
     public static string FilesNoChatModel => F("files_no_chat_model");
     public static string FilesFailed(string a0) => F("files_failed", a0);
@@ -394,4 +396,14 @@ public static class S
     public static string ActionWindow => F("action_window");
     public static string ActionNote => F("action_note");
     public static string ActionHint => F("action_hint");
+    public static string RagSection => F("rag_section");
+    public static string RagAdd => F("rag_add");
+    public static string RagRemove => F("rag_remove");
+    public static string CapturedFrom(string a0) => F("captured_from", a0);
+    public static string WebOn => F("web_on");
+    public static string WebOff => F("web_off");
+    public static string ErrInsecure(string a0) => F("err_insecure", a0);
+    public static string WatchIndexing(string a0, string a1) => F("watch_indexing", a0, a1);
+    public static string WatchUpdated => F("watch_updated");
+    public static string WatchLive => F("watch_live");
 }

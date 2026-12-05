@@ -24,6 +24,17 @@ public sealed class RagPersistence(string indexPath)
     private RagSnapshot? _snapshot;
     private bool _needsSave;
 
+    internal RagSnapshot? LoadSnapshot(Func<string, bool> includesPath)
+    {
+        lock (_gate)
+        {
+            _files ??= Load();
+            if (_files == null) return null;
+            var included = _files.Where(pair => includesPath(pair.Key)).Select(pair => pair.Value).ToArray();
+            return BuildSnapshot(included, included.Count(file => file.Chunks.Length == 0));
+        }
+    }
+
     public RagSnapshot Refresh(IEnumerable<string> folders, CancellationToken cancellationToken = default)
     {
         lock (_gate)
@@ -94,10 +105,7 @@ public sealed class RagPersistence(string indexPath)
             if (!changed && _snapshot is { } current)
                 return _snapshot = current with { SkippedCount = skipped };
 
-            var chunksInOrder = next.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .SelectMany(pair => pair.Value.Chunks).ToArray();
-            var snapshot = new RagSnapshot(new RagIndex(chunksInOrder),
-                next.Count - next.Values.Count(file => file.Chunks.Length == 0), chunksInOrder.Length, skipped);
+            var snapshot = BuildSnapshot(next.Values, skipped);
             cancellationToken.ThrowIfCancellationRequested();
             if (changed || _needsSave)
                 Save(next);
@@ -107,9 +115,19 @@ public sealed class RagPersistence(string indexPath)
         }
     }
 
+    private static RagSnapshot BuildSnapshot(IEnumerable<FileEntry> files, int skipped)
+    {
+        var indexed = files.Where(file => file.Chunks.Length > 0).ToArray();
+        var chunks = indexed.OrderBy(file => file.Chunks[0].Path, StringComparer.Ordinal)
+            .SelectMany(file => file.Chunks).ToArray();
+        return new RagSnapshot(new RagIndex(chunks), indexed.Length, chunks.Length, skipped);
+    }
+
     internal float[]? GetEmbedding(string model, RagChunk chunk)
     {
-        lock (_gate)
+        // A refresh owns this lock for the entire scan. Treat a busy cache as a miss.
+        if (!Monitor.TryEnter(_gate)) return null;
+        try
         {
             if (_files == null || !_files.TryGetValue(chunk.Path, out var file) ||
                 file.Model != model || file.Embeddings == null)
@@ -117,12 +135,14 @@ public sealed class RagPersistence(string indexPath)
 
             return file.Embeddings.GetValueOrDefault(Array.IndexOf(file.Chunks, chunk));
         }
+        finally { Monitor.Exit(_gate); }
     }
 
     internal void SaveEmbeddings(string model, IReadOnlyDictionary<RagChunk, float[]> embeddings,
         CancellationToken cancellationToken)
     {
-        lock (_gate)
+        if (!Monitor.TryEnter(_gate)) return;
+        try
         {
             if (_files == null)
                 return;
@@ -155,6 +175,7 @@ public sealed class RagPersistence(string indexPath)
             Save(next);
             _files = next;
         }
+        finally { Monitor.Exit(_gate); }
     }
 
     private Dictionary<string, FileEntry>? Load()
