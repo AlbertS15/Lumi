@@ -17,6 +17,13 @@ case "$LUMI_ARCH" in
   arm64) RID=linux-arm64; APPIMAGE_ARCH=aarch64; DEB_ARCH=arm64; RPM_ARCH=aarch64 ;;
   *) echo "LUMI_ARCH must be x64 or arm64, not $LUMI_ARCH" >&2; exit 1 ;;
 esac
+# appimagetool runs on the build machine, so its binary follows HOST_ARCH, not LUMI_ARCH.
+APPIMAGETOOL_VERSION=1.9.1
+case "$HOST_ARCH" in
+  x64)   TOOL_ARCH=x86_64;  EXPECTED_APPIMAGE_SHA="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" ;;
+  arm64) TOOL_ARCH=aarch64; EXPECTED_APPIMAGE_SHA="f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158" ;;
+  *) echo "HOST_ARCH must be x64 or arm64, not $HOST_ARCH" >&2; exit 1 ;;
+esac
 
 rm -rf dist/linux
 dotnet publish linux/Lumi/Lumi.csproj -c Release -r "$RID" --self-contained true \
@@ -31,17 +38,17 @@ cp linux/appimage/AppRun linux/appimage/lumi.desktop "$APPDIR/"
 cp docs/brand/avatar.png "$APPDIR/lumi.png"
 
 # appimagetool has to run on the build machine; ARCH tells it which runtime to put in front of the image.
-[ "$HOST_ARCH" = arm64 ] && TOOL_ARCH=aarch64 || TOOL_ARCH=x86_64
-TOOL=dist/appimagetool-$TOOL_ARCH
-if [ ! -x "$TOOL" ]; then
-  curl -fsSL -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$TOOL_ARCH.AppImage"
-  chmod +x "$TOOL"
+# The hash is checked every run, so a tampered or truncated cache never executes.
+TOOL=dist/appimagetool-$APPIMAGETOOL_VERSION-$TOOL_ARCH
+if [ ! -f "$TOOL" ]; then
+  curl -fsSL -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$TOOL_ARCH.AppImage"
 fi
+echo "$EXPECTED_APPIMAGE_SHA  $TOOL" | sha256sum -c -
+chmod +x "$TOOL"
 ARCH=$APPIMAGE_ARCH "$TOOL" --appimage-extract-and-run "$APPDIR" "dist/Lumi-$APPIMAGE_ARCH.AppImage"
 echo "Built dist/Lumi-$APPIMAGE_ARCH.AppImage"
 
 # .deb and .rpm of the same build, when nfpm is installed (CI installs it).
-# nfpm takes the Go name of the CPU (amd64, arm64) and writes x86_64 / aarch64 into the .rpm itself.
 if command -v nfpm >/dev/null; then
   export APP_VERSION=$VERSION
   export NFPM_ARCH=$DEB_ARCH

@@ -8,16 +8,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   tests-linux:
     name: Unit tests (Linux + shared code)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: "8.0.x"
 
@@ -39,9 +40,9 @@ jobs:
     name: Unit tests (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: "8.0.x"
 
@@ -52,16 +53,16 @@ jobs:
     name: Unit tests (macOS)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: swift test
         run: swift test
 
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: "8.0.x"
 
@@ -92,12 +93,12 @@ jobs:
 
       - name: Upload screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Windows-screenshots
           path: dist/screenshots
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Lumi-Windows
           path: |
@@ -107,7 +108,7 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Parser tests (system commands)
         run: ./tests/swift/run.sh
@@ -121,7 +122,7 @@ jobs:
           ln -s /Applications dist/dmg/Applications
           hdiutil create -volname Lumi -srcfolder dist/dmg -ov -format UDZO dist/Lumi-macOS.dmg
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Lumi-macOS
           path: dist/Lumi-macOS.dmg
@@ -151,9 +152,9 @@ jobs:
     env:
       LUMI_ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: "8.0.x"
 
@@ -167,7 +168,14 @@ jobs:
 
       - name: Install nfpm
         run: |
-          curl -fsSL -o /tmp/nfpm.deb "https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_$(dpkg --print-architecture).deb"
+          ARCH_NAME=$(dpkg --print-architecture)
+          case "$ARCH_NAME" in
+            amd64) EXPECTED_NFPM_SHA="0a188f8bcf4ba4ba6414a514bc1f1d59f5cc92ba86160462d7aa7dab5930d327" ;;
+            arm64) EXPECTED_NFPM_SHA="311146b069f65f5fe651c5ea0825ff74363a668a46d22bcecd572e3f8f1cd75b" ;;
+            *) echo "Unsupported arch for nfpm: $ARCH_NAME" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/nfpm.deb "https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_${ARCH_NAME}.deb"
+          echo "${EXPECTED_NFPM_SHA}  /tmp/nfpm.deb" | sha256sum -c -
           sudo dpkg -i /tmp/nfpm.deb
 
       - name: Build AppImage, .deb and .rpm
@@ -201,12 +209,12 @@ jobs:
 
       - name: Upload screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Linux${{ matrix.suffix }}-screenshots
           path: dist/screenshots
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Lumi-Linux${{ matrix.suffix }}
           path: |
@@ -219,7 +227,7 @@ jobs:
     needs: linux
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: Lumi-Linux
           path: dist
@@ -257,7 +265,7 @@ jobs:
     needs: linux
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: Lumi-Linux
           path: dist
@@ -275,13 +283,15 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [windows, macos, linux, tests-linux, tests-windows, tests-macos, install-deb, install-rpm]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: Lumi-*
           path: dist
@@ -293,7 +303,7 @@ jobs:
           f="release-notes/${GITHUB_REF_NAME}.html"
           if [ -f "$f" ]; then echo "file=$f" >> "$GITHUB_OUTPUT"; fi
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           files: dist/*
           body_path: ${{ steps.notes.outputs.file }}
