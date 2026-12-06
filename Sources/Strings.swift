@@ -31,6 +31,7 @@ private let table: [String: [String]] = [
     "thinking": ["Thinking…", "Думает…", "Denkt nach…", "Pensando…", "Réflexion…"],
     "hint_stop": ["esc — stop", "esc — остановить", "esc — anhalten", "esc — detener", "esc — arrêter"],
     "hint_done": ["↩ follow up · retry   {0} copy answer   esc back", "↩ уточнить · повторить   {0} копировать ответ   esc назад", "↩ nachfragen · wiederholen   {0} Antwort kopieren   esc zurück", "↩ seguir · reintentar   {0} copiar respuesta   esc atrás", "↩ relancer · réessayer   {0} copier la réponse   esc retour"],
+    "answer_done": ["Answer ready.", "Ответ готов.", "Antwort ist fertig.", "Respuesta lista.", "Réponse prête."],
     "welcome_subtitle": ["Search your computer and ask AI in one bar", "Поиск по компьютеру и ответы ИИ в одной строке", "Computer durchsuchen und KI fragen in einer Leiste", "Busca en tu ordenador y pregunta a la IA en una barra", "Cherchez sur votre ordinateur et interrogez l'IA dans une barre"],
     "hotkey_hint": ["— open the bar from anywhere", "— открыть строку из любого места", "— Leiste überall öffnen", "— abrir la barra desde cualquier lugar", "— ouvrir la barre depuis n'importe où"],
     "hotkey_change": ["Change", "Изменить", "Ändern", "Cambiar", "Modifier"],
@@ -132,6 +133,7 @@ private let table: [String: [String]] = [
     "err_no_opencode": ["OpenCode CLI not found. Install it: `brew install sst/tap/opencode` (or `curl -fsSL https://opencode.ai/install | bash`).", "OpenCode CLI не найден. Установите его: `brew install sst/tap/opencode` (или `curl -fsSL https://opencode.ai/install | bash`).", "OpenCode-CLI nicht gefunden. Installieren: `brew install sst/tap/opencode` (oder `curl -fsSL https://opencode.ai/install | bash`).", "No se encontró OpenCode CLI. Instálalo: `brew install sst/tap/opencode` (o `curl -fsSL https://opencode.ai/install | bash`).", "OpenCode CLI introuvable. Installez-le : `brew install sst/tap/opencode` (ou `curl -fsSL https://opencode.ai/install | bash`)."],
     "err_opencode_login": ["OpenCode has no provider. Run `opencode auth login` in a terminal and add one.", "У OpenCode нет провайдера. Выполните `opencode auth login` в терминале и добавьте его.", "OpenCode hat keinen Anbieter. Führen Sie `opencode auth login` im Terminal aus und fügen Sie einen hinzu.", "OpenCode no tiene proveedor. Ejecuta `opencode auth login` en la terminal y añade uno.", "OpenCode n'a aucun fournisseur. Lancez `opencode auth login` dans un terminal et ajoutez-en un."],
     "err_opencode": ["OpenCode returned an error: {0}", "OpenCode вернул ошибку: {0}", "OpenCode meldete einen Fehler: {0}", "OpenCode devolvió un error: {0}", "OpenCode a renvoyé une erreur : {0}"],
+    "err_opencode_disabled": ["OpenCode is unavailable in this build. Pick another model in the model menu.", "OpenCode недоступен в этой сборке. Выберите другую модель в меню моделей.", "OpenCode ist in diesem Build nicht verfügbar. Wählen Sie im Modellmenü ein anderes Modell.", "OpenCode no está disponible en esta compilación. Elige otro modelo en el menú de modelos.", "OpenCode est indisponible dans cette build. Choisissez un autre modèle dans le menu des modèles."],
     "quit_app": ["Quit Lumi", "Выйти из Lumi", "Lumi beenden", "Salir de Lumi", "Quitter Lumi"],
     "uninstall": ["Uninstall Lumi…", "Удалить Lumi…", "Lumi deinstallieren…", "Desinstalar Lumi…", "Désinstaller Lumi…"],
     "uninstall_title": ["Uninstall Lumi?", "Удалить Lumi?", "Lumi deinstallieren?", "¿Desinstalar Lumi?", "Désinstaller Lumi ?"],
@@ -180,6 +182,7 @@ private let table: [String: [String]] = [
     "files_no_folders": ["No folders chosen for “Ask my files”. Add them in Lumi's settings.", "Для «Спросить по моим файлам» не выбраны папки. Добавьте их в настройках Lumi.", "Für „Meine Dateien fragen“ sind keine Ordner gewählt. Fügen Sie sie in Lumis Einstellungen hinzu.", "No hay carpetas elegidas para «Preguntar a mis archivos». Añádelas en los ajustes de Lumi.", "Aucun dossier choisi pour « Interroger mes fichiers ». Ajoutez-en dans les réglages de Lumi."],
     "files_still_indexing": ["Your files are still being indexed ({0} of {1}). Try again in a moment.", "Файлы ещё индексируются ({0} из {1}). Попробуйте чуть позже.", "Ihre Dateien werden noch indexiert ({0} von {1}). Versuchen Sie es gleich noch einmal.", "Tus archivos aún se están indexando ({0} de {1}). Inténtalo en un momento.", "Vos fichiers sont encore en cours d'indexation ({0} sur {1}). Réessayez dans un instant."],
     "files_empty": ["No text found in the chosen folders yet.", "В выбранных папках пока не найдено текста.", "In den gewählten Ordnern wurde noch kein Text gefunden.", "Aún no se ha encontrado texto en las carpetas elegidas.", "Aucun texte trouvé pour l'instant dans les dossiers choisis."],
+    "files_no_match": ["Nothing in your indexed files matches the question.", "В проиндексированных файлах нет ничего по этому вопросу.", "Nichts in Ihren indexierten Dateien passt zu dieser Frage.", "Nada en tus archivos indexados coincide con la pregunta.", "Rien dans vos fichiers indexés ne correspond à la question."],
     "files_no_chat_model": ["No local model to answer with. Install Lumi's offline model in the welcome window.", "Нет локальной модели для ответа. Установите офлайн-модель Lumi в окне приветствия.", "Kein lokales Modell zum Antworten. Installieren Sie Lumis Offline-Modell im Willkommensfenster.", "No hay un modelo local para responder. Instala el modelo sin conexión de Lumi en la ventana de bienvenida.", "Aucun modèle local pour répondre. Installez le modèle hors ligne de Lumi dans la fenêtre d'accueil."],
     "files_failed": ["Couldn't answer from your files: {0}", "Не удалось ответить по файлам: {0}", "Antwort aus Ihren Dateien nicht möglich: {0}", "No se pudo responder con tus archivos: {0}", "Impossible de répondre à partir de vos fichiers : {0}"],
     "action_volume": ["Set volume to {0}%", "Громкость {0}%", "Lautstärke auf {0} %", "Volumen al {0} %", "Volume à {0} %"],
@@ -196,6 +199,13 @@ private let table: [String: [String]] = [
     "rag_section": ["Knowledge folders", "База знаний", "Wissens-Ordner", "Carpetas de conocimiento", "Dossiers de connaissances"],
     "rag_add": ["Add folder…", "Добавить папку…", "Ordner hinzufügen …", "Añadir carpeta…", "Ajouter un dossier…"],
     "rag_remove": ["Remove", "Убрать", "Entfernen", "Quitar", "Retirer"],
+    "captured_from": ["Text taken from {0}", "Текст взят из {0}", "Text aus {0} übernommen", "Texto tomado de {0}", "Texte pris de {0}"],
+    "web_on": ["Web access on: the model may search the internet", "Веб-доступ включён: модель может искать в интернете", "Webzugriff an: das Modell darf im Internet suchen", "Acceso web activado: el modelo puede buscar en internet", "Accès web activé : le modèle peut chercher sur internet"],
+    "web_off": ["Web access off (⌘⇧W turns it on)", "Веб-доступ выключен (⌘⇧W — включить)", "Webzugriff aus (⌘⇧W zum Einschalten)", "Acceso web desactivado (⌘⇧W para activarlo)", "Accès web désactivé (⌘⇧W pour l'activer)"],
+    "err_insecure": ["“{0}” uses plain HTTP — the key would travel unencrypted. Use an https:// address; plain HTTP is allowed only on this computer (localhost, 127.0.0.1).", "«{0}» работает по обычному HTTP — ключ уйдёт в сеть без шифрования. Используйте адрес https://; обычный HTTP разрешён только на этом компьютере (localhost, 127.0.0.1).", "„{0}“ nutzt einfaches HTTP – der Schlüssel würde unverschlüsselt gesendet. Verwenden Sie eine https://-Adresse; einfaches HTTP ist nur auf diesem Computer erlaubt (localhost, 127.0.0.1).", "«{0}» usa HTTP sin cifrar: la clave viajaría sin protección. Usa una dirección https://; HTTP sin cifrar solo se permite en este ordenador (localhost, 127.0.0.1).", "« {0} » utilise du HTTP simple — la clé voyagerait sans chiffrement. Utilisez une adresse https:// ; le HTTP simple n'est permis que sur cet ordinateur (localhost, 127.0.0.1)."],
+    "watch_indexing": ["Indexing {0} of {1}…", "Индексирую {0} из {1}…", "Indexiere {0} von {1}…", "Indexando {0} de {1}…", "Indexation : {0} sur {1}…"],
+    "watch_updated": ["Index updated", "Индекс обновлён", "Index aktualisiert", "Índice actualizado", "Index mis à jour"],
+    "watch_live": ["Live index: file changes are picked up automatically", "Живой индекс: изменения файлов подхватываются автоматически", "Live-Index: Dateiänderungen werden automatisch übernommen", "Índice en vivo: los cambios de archivos se detectan automáticamente", "Index en direct : les modifications de fichiers sont prises en compte automatiquement"],
 ]
 
 private func format(_ key: String, _ args: [String]) -> String {
@@ -213,6 +223,7 @@ enum S {
     static var thinking: String { format("thinking", []) }
     static var hintStop: String { format("hint_stop", []) }
     static func hintDone(_ a0: String) -> String { format("hint_done", [a0]) }
+    static var answerDone: String { format("answer_done", []) }
     static var welcomeSubtitle: String { format("welcome_subtitle", []) }
     static var hotkeyHint: String { format("hotkey_hint", []) }
     static var hotkeyChange: String { format("hotkey_change", []) }
@@ -314,6 +325,7 @@ enum S {
     static var errNoOpencode: String { format("err_no_opencode", []) }
     static var errOpencodeLogin: String { format("err_opencode_login", []) }
     static func errOpencode(_ a0: String) -> String { format("err_opencode", [a0]) }
+    static var errOpencodeDisabled: String { format("err_opencode_disabled", []) }
     static var quitApp: String { format("quit_app", []) }
     static var uninstall: String { format("uninstall", []) }
     static var uninstallTitle: String { format("uninstall_title", []) }
@@ -362,6 +374,7 @@ enum S {
     static var filesNoFolders: String { format("files_no_folders", []) }
     static func filesStillIndexing(_ a0: String, _ a1: String) -> String { format("files_still_indexing", [a0, a1]) }
     static var filesEmpty: String { format("files_empty", []) }
+    static var filesNoMatch: String { format("files_no_match", []) }
     static var filesNoChatModel: String { format("files_no_chat_model", []) }
     static func filesFailed(_ a0: String) -> String { format("files_failed", [a0]) }
     static func actionVolume(_ a0: String) -> String { format("action_volume", [a0]) }
@@ -378,4 +391,11 @@ enum S {
     static var ragSection: String { format("rag_section", []) }
     static var ragAdd: String { format("rag_add", []) }
     static var ragRemove: String { format("rag_remove", []) }
+    static func capturedFrom(_ a0: String) -> String { format("captured_from", [a0]) }
+    static var webOn: String { format("web_on", []) }
+    static var webOff: String { format("web_off", []) }
+    static func errInsecure(_ a0: String) -> String { format("err_insecure", [a0]) }
+    static func watchIndexing(_ a0: String, _ a1: String) -> String { format("watch_indexing", [a0, a1]) }
+    static var watchUpdated: String { format("watch_updated", []) }
+    static var watchLive: String { format("watch_live", []) }
 }

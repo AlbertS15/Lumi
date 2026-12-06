@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -32,8 +33,7 @@ public sealed class LauncherWindow : Window
     private readonly Button _modelButton = new();
     private readonly Button _roleButton = new();
     private readonly Button _copyMarkdown = new();
-    private readonly StackPanel _results = new();
-    private readonly ScrollViewer _resultsScroll;
+    private readonly ListBox _results = new();
     private readonly SelectableTextBlock _answer = new();
     private readonly TextBlock _asked;
     private readonly TextBlock _error;
@@ -63,7 +63,7 @@ public sealed class LauncherWindow : Window
     public LauncherWindow()
     {
         Title = "Lumi";
-        SystemDecorations = SystemDecorations.None;
+        WindowDecorations = WindowDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         CanResize = false;
@@ -119,19 +119,29 @@ public sealed class LauncherWindow : Window
 
         _divider = new Border { Height = 1, IsVisible = false };
 
-        _resultsScroll = new ScrollViewer
-        {
-            Content = _results,
-            MaxHeight = 420,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            IsVisible = false,
-        };
-        // A margin rather than the ScrollViewer's padding, which the window's height doesn't count.
+        _results.MaxHeight = 420;
         _results.Margin = new Thickness(8);
+        _results.Background = Brushes.Transparent;
+        _results.BorderThickness = new Thickness(0);
+        _results.IsVisible = false;
+        _results.AddHandler(KeyDownEvent, OnKey, RoutingStrategies.Tunnel);
+        _results.AddHandler(TextInputEvent, (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.Text)) return;
+            _input.Focus();
+            _input.SelectedText = e.Text;
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+        AutomationProperties.SetName(_results, AnswerText.SearchResults);
+        _results.SelectionChanged += (_, _) =>
+        {
+            if (_results.SelectedIndex >= 0) _selection = _results.SelectedIndex;
+        };
 
         _asked = Look.Label("", 13, null, FontWeight.SemiBold);
         _asked.TextWrapping = TextWrapping.Wrap;
         _answer.TextWrapping = TextWrapping.Wrap;
+        _answer.AddHandler(KeyDownEvent, OnAnswerKey, RoutingStrategies.Tunnel);
         _answer.AddHandler(PointerPressedEvent, (_, e) =>
         {
             if (!e.KeyModifiers.HasFlag(KeyModifiers.Control) || !e.GetCurrentPoint(_answer).Properties.IsLeftButtonPressed) return;
@@ -145,6 +155,9 @@ public sealed class LauncherWindow : Window
         _answer.Margin = new Thickness(0, 8, 0, 0);
         _error = Look.Label("", 13, Look.Error);
         _error.TextWrapping = TextWrapping.Wrap;
+        _error.Focusable = true;
+        _error.AddHandler(KeyDownEvent, OnAnswerKey, RoutingStrategies.Tunnel);
+        AutomationProperties.SetLiveSetting(_error, AutomationLiveSetting.Assertive);
         _answerPanel = new StackPanel { Margin = new Thickness(18, 14, 18, 10) };
         _answerPanel.Children.Add(_asked);
         _answerPanel.Children.Add(_answer);
@@ -177,7 +190,7 @@ public sealed class LauncherWindow : Window
         var stack = new StackPanel();
         stack.Children.Add(top);
         stack.Children.Add(_divider);
-        stack.Children.Add(_resultsScroll);
+        stack.Children.Add(_results);
         stack.Children.Add(_answerScroll);
         stack.Children.Add(answerActions);
 
@@ -200,6 +213,11 @@ public sealed class LauncherWindow : Window
             Refresh();
             RetryAfterError();
         });
+        LibraryHost.FoldersRemoved += () =>
+        {
+            if (Dispatcher.UIThread.CheckAccess()) InvalidateFilesAnswer();
+            else Dispatcher.UIThread.Post(InvalidateFilesAnswer);
+        };
         Refresh();
     }
 
@@ -215,7 +233,7 @@ public sealed class LauncherWindow : Window
         _asked.Foreground = Look.Secondary;
         _footer.Foreground = Look.Secondary;
         _filesNote.Foreground = Look.Secondary;
-        _input.Watermark = _hasAnswer ? S.FollowupPlaceholder : S.SearchPlaceholder;
+        _input.PlaceholderText = _hasAnswer ? S.FollowupPlaceholder : S.SearchPlaceholder;
         _modelButton.Content = Settings.Shared.ChoiceTitle;
         _modelButton.Background = Look.Card;
         _modelButton.Foreground = Look.Text;
@@ -226,6 +244,7 @@ public sealed class LauncherWindow : Window
         _copyMarkdown.Content = AnswerText.Copy;
         RefreshRole();
         _footer.Text = _isAnswering ? S.HintStop : S.HintDone("Ctrl+C");
+        if (IsClaudeWebRow(_selection)) _selection = 0;
         RenderResults();
     }
 
@@ -321,8 +340,9 @@ public sealed class LauncherWindow : Window
             if ((_input.Text ?? "") != text) return;
             _hits = hits;
             // A search lands on the first file or app; a question stays on the ask row.
-            if (_actions.Count == 0 && !LooksLikeQuestion(text) && _selection < FirstHit && hits.Count > 0) _selection = FirstHit;
-            if (_selection >= RowCount) _selection = Math.Max(RowCount - 1, 0);
+            if (!_results.IsKeyboardFocusWithin && _actions.Count == 0 && !LooksLikeQuestion(text)
+                && _selection < FirstHit && hits.Count > 0)
+                _selection = FirstHit;
             RenderResults();
         }));
         RenderResults();
@@ -337,12 +357,13 @@ public sealed class LauncherWindow : Window
         return words.Length > 0 && Lang.QuestionWords.Contains(words[0]);
     }
 
-    /// Rows: ask the model, then "Ask in ChatGPT" when shown, then system actions from FirstAction, then
-    /// "Ask my files" when folders are chosen, then the hits from FirstHit on.
-    private int FirstAction => Settings.Shared.ShowChatGpt ? 2 : 1;
+    /// Optional provider rows precede the system actions, files command and search hits.
+    private int ChatGptIndex => Settings.Shared.UsesClaude ? 2 : 1;
+    private int FirstAction => ChatGptIndex + (Settings.Shared.ShowChatGpt ? 1 : 0);
     private int FirstHit => FirstAction + _actions.Count + (LibraryHost.IsEnabled ? 1 : 0);
     private int RowCount => (_input.Text ?? "").Trim().Length == 0 ? 0 : FirstHit + _hits.Count;
-    private bool IsChatGptRow(int i) => Settings.Shared.ShowChatGpt && i == 1;
+    private bool IsChatGptRow(int i) => Settings.Shared.ShowChatGpt && i == ChatGptIndex;
+    private bool IsClaudeWebRow(int i) => Settings.Shared.UsesClaude && i == 1;
     private bool IsActionRow(int i) => i >= FirstAction && i < FirstAction + _actions.Count;
     private bool IsFilesRow(int i) => LibraryHost.IsEnabled && i == FirstHit - 1;
 
@@ -359,30 +380,39 @@ public sealed class LauncherWindow : Window
     private void RenderResults()
     {
         if (_hasAnswer) return;
-        _results.Children.Clear();
+        var hadFocus = _results.IsKeyboardFocusWithin;
+        _results.Items.Clear();
+        AutomationProperties.SetName(_results, AnswerText.SearchResults);
         var count = RowCount;
         _divider.IsVisible = count > 0;
-        _resultsScroll.IsVisible = count > 0;
-        if (count == 0) return;
-        if (_selection >= count) _selection = count - 1;
+        _results.IsVisible = count > 0;
+        if (count == 0)
+        {
+            if (hadFocus) _input.Focus();
+            return;
+        }
+        var selectedIndex = _selection < count ? _selection : 0;
 
         for (var i = 0; i < count; i++)
         {
-            var index = i;
-            var selected = i == _selection;
             var row = new DockPanel { Margin = new Thickness(10, 6, 10, 6) };
             Control icon;
             var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var fg = selected ? Brushes.White : Look.Text;
-            var sub = selected ? Look.Brush("#DDFFFFFF") : Look.Secondary;
+            var fg = Look.Text;
+            var sub = Look.Secondary;
             if (i == 0)
             {
-                icon = new MascotView(selected ? Brushes.White : null, selected ? Look.Selection : null) { Width = 24, Height = 22 };
+                icon = new MascotView() { Width = 24, Height = 22 };
                 texts.Children.Add(Look.Label(S.AskRow(Settings.Shared.ChoiceTitle), 14, fg, FontWeight.SemiBold));
                 texts.Children.Add(Look.Label(_input.Text ?? "", 12, sub));
                 var hint = Look.Label("Ctrl+↩", 12, sub);
                 DockPanel.SetDock(hint, Dock.Right);
                 row.Children.Add(hint);
+            }
+            else if (IsClaudeWebRow(i))
+            {
+                icon = Look.Label("🌐", 18, fg);
+                texts.Children.Add(Look.Label(AnswerText.AskClaudeWithWeb, 14, fg, FontWeight.SemiBold));
             }
             else if (IsChatGptRow(i))
             {
@@ -407,7 +437,7 @@ public sealed class LauncherWindow : Window
                     Width = 28,
                     Height = 28,
                     CornerRadius = new CornerRadius(7),
-                    Background = selected ? Look.Brush("#33FFFFFF") : Look.Card,
+                    Background = Look.Card,
                     Child = new TextBlock
                     {
                         Text = action.Icon,
@@ -434,20 +464,35 @@ public sealed class LauncherWindow : Window
             row.Children.Add(icon);
             row.Children.Add(texts);
 
-            var item = new Border
+            var item = new ListBoxItem
             {
-                Child = row,
-                CornerRadius = new CornerRadius(8),
-                Background = selected ? Look.Selection : Brushes.Transparent,
+                Content = row,
+                Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Cursor = new Cursor(StandardCursorType.Hand),
             };
-            item.PointerReleased += (_, _) =>
+            item.GotFocus += (_, _) => _results.SelectedItem = item;
+            item.AddHandler(PointerReleasedEvent, (_, e) =>
             {
-                _selection = index;
+                if (e.InitialPressMouseButton != MouseButton.Left) return;
+                _results.SelectedItem = item;
                 Run(false, false);
-            };
-            _results.Children.Add(item);
+            }, RoutingStrategies.Bubble, handledEventsToo: true);
+            AutomationProperties.SetName(item, string.Join(" — ", texts.Children.OfType<TextBlock>().Select(label => label.Text)));
+            AutomationProperties.SetPositionInSet(item, i + 1);
+            AutomationProperties.SetSizeOfSet(item, count);
+            _results.Items.Add(item);
         }
+
+        SelectResult(selectedIndex, hadFocus);
+    }
+
+    private void SelectResult(int index, bool focus)
+    {
+        if (index < 0 || index >= _results.Items.Count || _results.Items[index] is not ListBoxItem item) return;
+        _results.SelectedIndex = index;
+        _results.ScrollIntoView(index);
+        if (focus) item.Focus();
     }
 
     /// The app's icon from the icon themes (hicolor, the current theme, png or svg); a tile with its first letter when none is found.
@@ -486,14 +531,24 @@ public sealed class LauncherWindow : Window
                 Escape();
                 e.Handled = true;
                 break;
+            case Key.Tab when ReferenceEquals(sender, _input) && e.KeyModifiers == KeyModifiers.None && _hasAnswer:
+                e.Handled = (_error.IsVisible && string.IsNullOrEmpty(_answer.Text) ? (Control)_error : _answer).Focus();
+                break;
+            case Key.Tab when ReferenceEquals(sender, _input) && !e.KeyModifiers.HasFlag(KeyModifiers.Shift)
+                && !ctrl && !alt && !_hasAnswer && _results.SelectedIndex >= 0:
+                SelectResult(_results.SelectedIndex, focus: true);
+                e.Handled = true;
+                break;
+            case Key.Tab when _results.IsKeyboardFocusWithin && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && !ctrl && !alt:
+                _input.Focus();
+                e.Handled = true;
+                break;
             case Key.Down when !_hasAnswer && RowCount > 0:
-                _selection = (_selection + 1) % RowCount;
-                RenderResults();
+                SelectResult((_selection + 1) % RowCount, focus: true);
                 e.Handled = true;
                 break;
             case Key.Up when !_hasAnswer && RowCount > 0:
-                _selection = (_selection - 1 + RowCount) % RowCount;
-                RenderResults();
+                SelectResult((_selection - 1 + RowCount) % RowCount, focus: true);
                 e.Handled = true;
                 break;
             case Key.V when ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && !alt:
@@ -512,6 +567,19 @@ public sealed class LauncherWindow : Window
                 if ((_answer.Text ?? "").Length > 0) Clipboard?.SetTextAsync(_answer.Text);
                 e.Handled = true;
                 break;
+        }
+    }
+
+    private void OnAnswerKey(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Tab && e.KeyModifiers == KeyModifiers.Shift)
+            e.Handled = _input.Focus();
+        else if (e.Key == Key.Tab && e.KeyModifiers == KeyModifiers.None && ReferenceEquals(sender, _answer) && _error.IsVisible)
+            e.Handled = _error.Focus();
+        else if (e.Key == Key.Escape)
+        {
+            _input.Focus();
+            OnKey(sender, e);
         }
     }
 
@@ -553,6 +621,11 @@ public sealed class LauncherWindow : Window
         if (_hasAnswer || forceAsk || _selection == 0 || _selection >= RowCount)
         {
             Ask(text, _hasAnswer && _filesMode);
+            return;
+        }
+        if (IsClaudeWebRow(_selection))
+        {
+            if (!reveal) Ask(text, allowWeb: true);
             return;
         }
         if (IsFilesRow(_selection))
@@ -626,6 +699,20 @@ public sealed class LauncherWindow : Window
 
     // MARK: answering
 
+    private void InvalidateFilesAnswer()
+    {
+        if (!_hasAnswer || !_filesMode || (!_isAnswering && _answerSources.All(LibraryHost.IsCurrentSource))) return;
+        if (_answerScroll.IsKeyboardFocusWithin) _input.Focus();
+        ++_requestId;
+        _files.Cancel();
+        SetAnswering(false);
+        _hasAnswer = false;
+        _filesMode = false;
+        _answer.Text = "";
+        _sources.Children.Clear();
+        ShowResultsMode();
+    }
+
     private void ShowResultsMode()
     {
         ++_copyVersion;
@@ -634,7 +721,7 @@ public sealed class LauncherWindow : Window
         _copyMarkdown.IsVisible = false;
         _answerScroll.IsVisible = false;
         _footer.IsVisible = false;
-        _input.Watermark = S.SearchPlaceholder;
+        _input.PlaceholderText = S.SearchPlaceholder;
         RenderResults();
     }
 
@@ -657,7 +744,7 @@ public sealed class LauncherWindow : Window
         Ask(_asked.Text!, _filesMode);
     }
 
-    private void Ask(string question, bool files = false, string? context = null, bool selection = false)
+    private void Ask(string question, bool files = false, string? context = null, bool selection = false, bool allowWeb = false)
     {
         // The id of this question: callbacks that arrive after it is replaced or stopped are dropped.
         var requestId = ++_requestId;
@@ -680,11 +767,12 @@ public sealed class LauncherWindow : Window
         _error.Text = "";
         _error.IsVisible = false;
         _input.Text = "";
-        _input.Watermark = S.FollowupPlaceholder;
-        _resultsScroll.IsVisible = false;
+        _input.PlaceholderText = S.FollowupPlaceholder;
+        _results.IsVisible = false;
         _divider.IsVisible = true;
         _answerScroll.IsVisible = true;
         _footer.IsVisible = true;
+        _input.Focus();
         _answer.Text = files ? S.FilesSearching : S.Thinking;
         var first = true;
         SetAnswering(true);
@@ -710,8 +798,8 @@ public sealed class LauncherWindow : Window
             SetAnswering(false);
             if (error != null)
             {
-                _error.Text = error;
                 _error.IsVisible = true;
+                _error.Text = error;
             }
         }
         void OnSources(IReadOnlyList<RagHit> hits, string sourceModel)
@@ -733,7 +821,7 @@ public sealed class LauncherWindow : Window
         else if (settings.GeminiModel is GeminiModel g) _gemini.Ask(question, g, Post, OnText, OnDone, role.Instruction);
         else if (settings.IsCodex) _codex.Ask(question, Post, OnText, OnDone, role.Instruction);
         else if (settings.IsOpenCode) _openCode.Ask(question, Post, OnText, OnDone, role.Instruction);
-        else _claude.Ask(question, Post, OnText, OnDone, role.Instruction);
+        else _claude.Ask(question, Post, OnText, OnDone, role.Instruction, allowWeb);
     }
 
     /// The files an answer from "Ask my files" was drawn from, each opening on a click, and which local model answered.

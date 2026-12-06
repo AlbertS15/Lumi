@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -21,6 +23,8 @@ public sealed class WelcomeWindow : Window
     private ClaudeAuth.State _auth = ClaudeAuth.State.Checking;
     private bool _recordingHotkey;
     private bool _hotkeyTaken;
+    private Task? _secretMigration;
+    private string? _secretError;
 
     public WelcomeWindow(Action openSearch)
     {
@@ -94,6 +98,12 @@ public sealed class WelcomeWindow : Window
         card.Children.Add(AuthRow());
         card.Children.Add(Row(S.Model, ModelButton()));
         card.Children.Add(Row(S.Language, LanguageBox()));
+        if (_secretError != null)
+        {
+            var warning = Look.Label(_secretError, 12, Brushes.IndianRed);
+            warning.TextWrapping = TextWrapping.Wrap;
+            card.Children.Add(warning);
+        }
         foreach (var c in Settings.Shared.Connections) card.Children.Add(ConnectionRow(c));
         card.Children.Add(Row(null, LinkButton(S.ConnectModel, () => AddConnection())));
         if (!Settings.Shared.Connections.Exists(c => Ollama.IsOllama(c.BaseUrl)))
@@ -366,7 +376,25 @@ public sealed class WelcomeWindow : Window
     {
         if (!IsVisible) App.Current.ShowWelcome();
         var dialog = new ConnectionDialog(preset);
-        if (await dialog.ShowDialog<bool>(this) && dialog.Result != null) Settings.Shared.Add(dialog.Result);
+        await dialog.ShowDialog<bool>(this);
+    }
+
+    internal void MigrateKeys() => _secretMigration = MigrateKeysAsync();
+
+    private async Task MigrateKeysAsync()
+    {
+        try
+        {
+            var settings = Settings.Shared;
+            foreach (var connection in settings.Connections.ToArray())
+                await LinuxSecrets.MigrateAsync(connection, settings.Save, LinuxSecrets.StoreAsync);
+        }
+        catch (Exception e)
+        {
+            _secretError = e is LinuxSecrets.UnavailableException ? LinuxSecrets.Unavailable : LinuxSecrets.SettingsError;
+            Build();
+            if (!IsVisible) App.Current.ShowWelcome();
+        }
     }
 
     private Control AuthRow()
@@ -412,7 +440,21 @@ public sealed class WelcomeWindow : Window
             Padding = new Thickness(6, 2, 6, 2),
         };
         ToolTip.SetTip(remove, S.DeleteConnection);
-        remove.Click += (_, _) => Settings.Shared.Remove(c);
+        remove.Click += async (_, _) =>
+        {
+            remove.IsEnabled = false;
+            try
+            {
+                if (_secretMigration != null) await _secretMigration;
+                if (c.KeyInSecretStore) await LinuxSecrets.ClearAsync(c.Id);
+                Settings.Shared.Remove(c);
+            }
+            catch (Exception e)
+            {
+                _secretError = e is LinuxSecrets.UnavailableException ? LinuxSecrets.Unavailable : LinuxSecrets.SettingsError;
+                Build();
+            }
+        };
         var dock = new DockPanel { Margin = new Thickness(14, 8, 14, 8) };
         DockPanel.SetDock(remove, Dock.Right);
         dock.Children.Add(remove);
@@ -524,9 +566,11 @@ public sealed class ConnectionDialog : Window
     private readonly TextBox _key = new() { PasswordChar = '•' };
     private readonly TextBlock _modelHint;
     private readonly TextBlock _keyHint;
+    private readonly TextBlock _saveError;
     private readonly StackPanel _ollamaHelp = new() { Margin = new Thickness(0, 10, 0, 0) };
     private readonly StackPanel _lumiPanel = new() { Margin = new Thickness(0, 6, 0, 6) };
     private readonly Button _save;
+    private bool _saving;
 
     private LumiRecipe _recipe = Ollama.Recommended;
     private CancellationTokenSource? _install;
@@ -537,8 +581,6 @@ public sealed class ConnectionDialog : Window
     private bool _ollamaStarting;
     private string? _installError;
     private List<string> _models = new();
-
-    public Connection? Result { get; private set; }
 
     public ConnectionDialog(string? preset = null)
     {
@@ -553,6 +595,9 @@ public sealed class ConnectionDialog : Window
         _preset.HorizontalAlignment = HorizontalAlignment.Stretch;
         _modelHint = Look.Label("", 11, Look.Secondary);
         _keyHint = Look.Label("", 11, Look.Secondary);
+        _saveError = Look.Label("", 12, Brushes.IndianRed);
+        _saveError.TextWrapping = TextWrapping.Wrap;
+        _saveError.IsVisible = false;
 
         var stack = new StackPanel { Margin = new Thickness(22) };
         stack.Children.Add(Look.Label(S.FormTitle, 17, null, FontWeight.SemiBold));
@@ -562,16 +607,19 @@ public sealed class ConnectionDialog : Window
         stack.Children.Add(sub);
         stack.Children.Add(Field(S.Service, _preset));
         stack.Children.Add(Field(S.Name, _name));
-        stack.Children.Add(Field(S.Address, _url));
+        var addressHint = Look.Label(AnswerText.ApiAddressRequirement, 11, Look.Secondary);
+        addressHint.TextWrapping = TextWrapping.Wrap;
+        stack.Children.Add(Field(S.Address, _url, addressHint));
         stack.Children.Add(Field(S.Model, _model, _modelHint));
         stack.Children.Add(Field(S.ApiKey, _key, _keyHint));
         stack.Children.Add(_ollamaHelp);
+        stack.Children.Add(_saveError);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
         var cancel = new Button { Content = S.Cancel, IsCancel = true, Padding = new Thickness(14, 4, 14, 4), Margin = new Thickness(0, 0, 8, 0) };
         cancel.Click += (_, _) => Close(false);
         _save = new Button { Content = S.Connect, IsDefault = true, Padding = new Thickness(14, 4, 14, 4) };
-        _save.Click += (_, _) => Save();
+        _save.Click += async (_, _) => await SaveAsync();
         buttons.Children.Add(cancel);
         buttons.Children.Add(_save);
         stack.Children.Add(buttons);
@@ -775,17 +823,52 @@ public sealed class ConnectionDialog : Window
         base.OnClosed(e);
     }
 
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (_saving && e.CloseReason != WindowCloseReason.ApplicationShutdown) e.Cancel = true;
+        base.OnClosing(e);
+    }
+
     private void Validate()
     {
-        _save.IsEnabled = (_name.Text ?? "").Trim().Length > 0
-            && Uri.TryCreate((_url.Text ?? "").Trim(), UriKind.Absolute, out var uri) && uri.Scheme.StartsWith("http")
+        _save.IsEnabled = !_saving && (_name.Text ?? "").Trim().Length > 0
+            && Connection.TryGetApiBaseUri((_url.Text ?? ""), out _)
             && (_model.Text ?? "").Trim().Length > 0;
     }
 
-    private void Save()
+    private async Task SaveAsync()
     {
-        Result = new Connection { Name = (_name.Text ?? "").Trim(), BaseUrl = (_url.Text ?? "").Trim(), Model = (_model.Text ?? "").Trim() };
-        Result.Key = (_key.Text ?? "").Trim();
-        Close(true);
+        Validate();
+        if (!_save.IsEnabled) return;
+        _saving = true;
+        Validate();
+        _saveError.IsVisible = false;
+        var connection = new Connection { Name = (_name.Text ?? "").Trim(), BaseUrl = (_url.Text ?? "").Trim(), Model = (_model.Text ?? "").Trim() };
+        try
+        {
+            var key = (_key.Text ?? "").Trim();
+            if (key.Length > 0)
+            {
+                await LinuxSecrets.StoreAsync(connection.Id, key);
+                connection.KeyInSecretStore = true;
+            }
+            Settings.Shared.Add(connection);
+        }
+        catch (Exception e)
+        {
+            if (connection.KeyInSecretStore)
+            {
+                try { await LinuxSecrets.ClearAsync(connection.Id); }
+                catch (LinuxSecrets.UnavailableException) { }
+            }
+            _saveError.Text = e is LinuxSecrets.UnavailableException ? LinuxSecrets.Unavailable : LinuxSecrets.SettingsError;
+            _saveError.IsVisible = true;
+        }
+        finally
+        {
+            _saving = false;
+            Validate();
+        }
+        if (!_saveError.IsVisible) Close(true);
     }
 }

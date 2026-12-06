@@ -35,6 +35,7 @@ public class SettingsTests
         var (file, old) = Paths();
         var s = Settings.Load(file, old);
         var c = new Connection { Name = "Groq", BaseUrl = "https://api.groq.com/openai/v1", Model = "llama-3.3-70b-versatile", Key = "sk-test-123" };
+        if (!OperatingSystem.IsWindows()) c.ProtectedKey = "plain:sk-test-123"; // Legacy Linux settings.
         s.Connections.Add(c);
         s.Choice = "custom:" + c.Id;
         s.ShowWelcomeOnLaunch = false;
@@ -73,7 +74,7 @@ public class SettingsTests
         var json = File.ReadAllText(file);
         Assert.DoesNotContain("\"Key\"", json);
         Assert.Contains("ProtectedKey", json);
-        if (OperatingSystem.IsWindows()) Assert.DoesNotContain("sk-test-456", json); // DPAPI
+        Assert.DoesNotContain("sk-test-456", json);
     }
 
     [Fact]

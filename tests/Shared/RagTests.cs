@@ -14,6 +14,42 @@ namespace Lumi.Tests;
 public sealed class RagTests
 {
     [Fact]
+    public void ReadyIndexSkipsRemovedFoldersBeforeLimitingCandidates()
+    {
+        using var corpus = new Corpus();
+        var active = corpus.Folders[0];
+        var removed = active + "-old";
+        Directory.CreateDirectory(removed);
+        var excludedPath = Path.Combine(removed, "excluded.md");
+        File.WriteAllText(excludedPath, "alpha alpha alpha");
+        var missing = corpus.Write("deleted.md", "alpha alpha alpha");
+        var staleChunks = Enumerable.Range(0, 25).Select(i =>
+            new RagChunk(excludedPath, i + 1, i + 1, "alpha alpha alpha"));
+        var current = new RagChunk(corpus.Write("current.md", "alpha"), 1, 1, "alpha");
+        var index = new RagIndex(staleChunks.Append(new RagChunk(missing, 1, 1, "alpha alpha alpha")).Append(current));
+        File.Delete(missing);
+
+        Assert.DoesNotContain(index.Search("alpha", 20), hit => hit.Chunk == current);
+        var hits = LibraryHost.SearchFolders(index, "alpha", new[] { active + Path.DirectorySeparatorChar });
+        Assert.Equal(current, Assert.Single(hits).Chunk);
+    }
+
+    [Fact]
+    public void SavedSnapshotCanBeLoadedWithoutRefreshingFiles()
+    {
+        using var corpus = new Corpus();
+        var path = corpus.Write("notes.md", "initial");
+        corpus.Open().Refresh(corpus.Folders);
+        File.WriteAllText(path, "updated updated");
+
+        var store = corpus.Open();
+        var cached = Assert.IsType<RagSnapshot>(store.LoadSnapshot(file => file == path));
+        Assert.Single(cached.Index.Search("initial"));
+        Assert.Empty(cached.Index.Search("updated"));
+        Assert.Single(store.Refresh(corpus.Folders).Index.Search("updated"));
+    }
+
+    [Fact]
     public void ChunkRangesPreserveBlankLinesAndMixedEndings()
     {
         var chunks = RagChunker.Split("notes.md", "\r\nalpha\rbeta\n\r\ngamma\r\n", size: 12, overlap: 3).ToArray();

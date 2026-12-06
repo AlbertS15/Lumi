@@ -36,6 +36,23 @@ internal static class AnswerText
         "Ctrl+Maj+V : interroger la sélection ou le presse-papiers");
     internal static string Copied => Localize("Copied", "Скопировано", "Kopiert", "Copiado", "Copié");
     internal static string CopyFailed => Localize("Copy failed", "Не удалось скопировать", "Kopieren fehlgeschlagen", "No se pudo copiar", "Échec de la copie");
+    internal static string AskClaudeWithWeb => Localize(
+        "Ask Claude with web access", "Спросить Claude с веб-доступом", "Claude mit Webzugriff fragen",
+        "Preguntar a Claude con acceso web", "Interroger Claude avec accès au Web");
+    internal static string SearchResults => Localize(
+        "Search results", "Результаты поиска", "Suchergebnisse", "Resultados de búsqueda", "Résultats de recherche");
+    internal static string FilesIndexPending => Localize(
+        "Your files are being indexed. Try again when the index is ready.",
+        "Идёт индексация файлов. Повторите запрос, когда индекс будет готов.",
+        "Deine Dateien werden indiziert. Versuche es erneut, sobald der Index bereit ist.",
+        "Se están indexando tus archivos. Vuelve a intentarlo cuando el índice esté listo.",
+        "Vos fichiers sont en cours d’indexation. Réessayez lorsque l’index sera prêt.");
+    internal static string ApiAddressRequirement => Localize(
+        "Use an HTTPS address. HTTP is allowed only for loopback addresses such as localhost.",
+        "Укажите адрес HTTPS. HTTP разрешён только для loopback-адресов, например localhost.",
+        "Verwende eine HTTPS-Adresse. HTTP ist nur für Loopback-Adressen wie localhost erlaubt.",
+        "Usa una dirección HTTPS. HTTP solo se permite para direcciones de bucle local como localhost.",
+        "Utilisez une adresse HTTPS. HTTP est réservé aux adresses de bouclage comme localhost.");
 
     internal const string OpenCodeTitle = "OpenCode";
     internal static string NoteOpenCode => Localize("default CLI model", "модель по умолчанию в CLI", "CLI-Standardmodell", "modelo predeterminado de la CLI", "modèle par défaut de la CLI");

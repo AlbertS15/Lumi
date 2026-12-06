@@ -64,4 +64,30 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(LumiModels.system(for: "macOS").contains("{os}"))
         XCTAssertEqual(LumiModels.all.map(\.memoryGB), LumiModels.all.map(\.memoryGB).sorted())
     }
+
+    /// M-1: an API key travels over HTTPS outside this computer; plain HTTP only for loopback.
+    func testKeyEndpointPolicy() {
+        // HTTPS: the key may go to an external service, in any letter case.
+        for url in ["https://openrouter.ai/api/v1", "https://api.deepseek.com", "HTTPS://Api.OpenAI.com/v1", "https://API.OPENAI.COM:443/v1", "https://127.0.0.1:11434/v1"] {
+            XCTAssertTrue(Logic.isKeySafe(url), url)
+        }
+        // Plain HTTP: allowed only on this computer, in any letter case.
+        for url in ["http://127.0.0.1:11434/v1", "http://localhost:1234/v1", "HTTP://LOCALHOST:8080", "HTTP://127.0.0.1:11434", "http://127.10.0.5:8080", "http://[::1]:9000", "http://box.localhost:8080"] {
+            XCTAssertTrue(Logic.isKeySafe(url), url)
+        }
+        // Rejected: an external plain HTTP address would carry the key unencrypted.
+        for url in ["http://api.example.com/v1", "http://192.168.1.10:1234/v1", "http://128.0.0.1:8080", "http://0.0.0.0:11434", "http://10.0.0.5", "http://localhost.example.com/v1", "https://", "ftp://127.0.0.1", "file:///etc/passwd", "javascript:alert(1)", "not a URL", ""] {
+            XCTAssertFalse(Logic.isKeySafe(url), url)
+        }
+    }
+
+    /// M-3: GigaChat host allowlist.
+    func testGigaChatAllowlist() {
+        for url in ["https://api.giga.chat/v1", "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"] {
+            XCTAssertTrue(Logic.isGigaChatHost(url), url)
+        }
+        for url in ["https://evilgiga.chat/v1", "https://sberbank.ru.evil.com/v1", "https://api.openai.com/v1", "not a URL"] {
+            XCTAssertFalse(Logic.isGigaChatHost(url), url)
+        }
+    }
 }

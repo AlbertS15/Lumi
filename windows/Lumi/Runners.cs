@@ -101,7 +101,8 @@ public sealed class ClaudeRunner
     }
 
     /// The callbacks run on the UI thread through `post`.
-    public void Ask(string question, Action<Action> post, Action<string> onText, Action<string?> onDone, string? roleInstruction = null)
+    public void Ask(string question, Action<Action> post, Action<string> onText, Action<string?> onDone,
+        string? roleInstruction = null, bool allowWeb = false)
     {
         Cancel();
         if (Binary == null)
@@ -126,9 +127,9 @@ public sealed class ClaudeRunner
                  {
                      "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                      "--append-system-prompt", RolePreset.AppendInstruction(SystemPrompt, roleInstruction),
-                     "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch",
                  })
             psi.ArgumentList.Add(a);
+        AddToolArguments(psi, allowWeb);
         var model = Settings.Shared.ClaudeModel;
         if (model.Id != "") { psi.ArgumentList.Add("--model"); psi.ArgumentList.Add(model.Id); }
         if (_sessionId != null) { psi.ArgumentList.Add("--resume"); psi.ArgumentList.Add(_sessionId); }
@@ -205,14 +206,31 @@ public sealed class ClaudeRunner
             });
         });
     }
+
+    internal static void AddToolArguments(ProcessStartInfo startInfo, bool allowWeb = false)
+    {
+        const string webTools = "WebSearch,WebFetch";
+        startInfo.ArgumentList.Add("--strict-mcp-config");
+        startInfo.ArgumentList.Add("--tools");
+        startInfo.ArgumentList.Add(allowWeb ? webTools : "");
+        if (allowWeb)
+        {
+            startInfo.ArgumentList.Add("--allowedTools");
+            startInfo.ArgumentList.Add(webTools);
+        }
+    }
 }
 
 /// Streams a chat completion from an OpenAI-compatible endpoint, keeping the conversation for follow-ups.
 public sealed class ApiRunner
 {
     // No whole-request timeout: a long answer is normal. A stream that stops sending is caught per read instead.
+    // .NET refuses HTTPS-to-HTTP redirects. For loopback HTTP, also prevent redirects and proxies
+    // from taking an unencrypted request outside the machine.
     private static readonly HttpClient SharedHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
-    private readonly HttpClient _http;
+    private static readonly HttpClient LoopbackHttp = new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+        { Timeout = Timeout.InfiniteTimeSpan };
+    private readonly HttpClient? _http;
 
     /// How long the stream may stay silent — before the headers or between tokens — before it counts as dead.
     /// Generous on purpose: an Ollama model that thinks before answering can be quiet for a while.
@@ -225,7 +243,7 @@ public sealed class ApiRunner
     private CancellationTokenSource? _cts;
     private readonly List<(string Role, string Content)> _history = new();
 
-    public ApiRunner() : this(SharedHttp) { }
+    public ApiRunner() { }
 
     internal ApiRunner(HttpClient http) => _http = http;
 
@@ -244,6 +262,11 @@ public sealed class ApiRunner
     public void Ask(string question, Connection c, Action<Action> post, Action<string> onText, Action<string?> onDone, string? roleInstruction = null)
     {
         Cancel();
+        if (!Connection.TryGetApiBaseUri(c.BaseUrl, out var baseUri))
+        {
+            onDone(AnswerText.ApiAddressRequirement);
+            return;
+        }
         var cts = new CancellationTokenSource();
         _cts = cts;
         // The question joins the history only with its answer, so a failed try never repeats in it.
@@ -274,14 +297,26 @@ public sealed class ApiRunner
             using var stall = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
             try
             {
-                // Ollama and LM Studio listen on IPv4 only; on Windows "localhost" tries IPv6 first and stalls.
-                var url = c.BaseUrl.Trim().TrimEnd('/').Replace("://localhost:", "://127.0.0.1:") + "/chat/completions";
+                var endpoint = new UriBuilder(baseUri)
+                {
+                    Path = baseUri.AbsolutePath.TrimEnd('/') + "/chat/completions",
+                    Fragment = "",
+                };
+                var localHttp = baseUri.Scheme == Uri.UriSchemeHttp;
+                // Local services may listen on IPv4 only. Preserve the hostname for TLS.
+                if (localHttp && baseUri.IdnHost.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                    endpoint.Host = "127.0.0.1";
+                var url = endpoint.Uri;
                 using var request = new HttpRequestMessage(HttpMethod.Post, url)
                 {
                     Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
                 };
+#if LUMI_LINUX
+                var key = c.KeyInSecretStore ? await LinuxSecrets.LookupAsync(c.Id, stall.Token) : c.Key ?? "";
+#else
                 var key = c.Key ?? "";
-                if (GigaChat.Handles(url))
+#endif
+                if (GigaChat.Handles(url.AbsoluteUri))
                 {
                     stall.CancelAfter(stallTime);
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await GigaChat.TokenAsync(c, key, stall.Token));
@@ -293,7 +328,8 @@ public sealed class ApiRunner
                     request.Headers.TryAddWithoutValidation("OpenAI-Project", c.Model.Substring(6).Split('/')[0]);
 
                 stall.CancelAfter(stallTime);
-                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token);
+                var http = _http ?? (localHttp ? LoopbackHttp : SharedHttp);
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token);
                 if (!response.IsSuccessStatusCode)
                 {
                     var text = await response.Content.ReadAsStringAsync(stall.Token);
@@ -413,8 +449,9 @@ public static class GigaChat
 
     public static bool Handles(string url)
     {
-        var host = Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : "";
-        return host.EndsWith("giga.chat") || host.EndsWith("sberbank.ru");
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return false;
+        var host = u.IdnHost.ToLowerInvariant();
+        return host == "api.giga.chat" || host == "ngw.devices.sberbank.ru";
     }
 
     public static async Task<string> TokenAsync(Connection c, string key, CancellationToken token)
